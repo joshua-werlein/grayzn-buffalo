@@ -10,7 +10,23 @@ The November 27 food corrections and the Black Friday card are staff-owned and l
 
 The Free Cloudflare zone has **Block private file probes** active first in custom rules, with the action **Block** and the host limited to `grayznbuffalo.com`. The rule ID is `9aa172c373ae48d78b248b03c7ad20d3`. It matches selected private paths and leaves `/.well-known/` available. The scanner IP block remains active in position 2 and the `POST /admin` rate limit remains active. All 14 reported probe paths and an uppercase variant returned Cloudflare 403 after activation. Public routes, the Facebook feed, a published R2 image, and legacy redirects matched their baselines. [Live WAF rule](https://dash.cloudflare.com/a79e3b4a2bb8dad70c75bceac4b1d3f9/grayznbuffalo.com/security/security-rules/custom-rules/9aa172c373ae48d78b248b03c7ad20d3)
 
-A push to `main` runs [the site deployment workflow](../.github/workflows/deploy.yaml). It deploys `grayzn-buffalo` after its checks pass. Deploy `grayzn-fb-feed` separately from the same code revision. The release requires no D1 migration or Pages deployment. Release the Facebook Worker after the Chicago import window closes and the queue and import records confirm processing has finished, or on November 28. Use normal future scans for publication.
+### Production deployment
+
+Both Workers went live from `9330a6417c9077f8de649626d9e8db26139179fe` on November 27, 2026, Chicago time. Before release, the import queue had zero backlog, delayed backlog and consumer concurrency in the last 30 minutes. D1 showed zero pending or processing imports and confirmed the staff locks. The release used the owner’s immediate-deployment authorization.
+
+| Worker | Version at 100% on November 29 | Deployed November 27, Central |
+| --- | --- | --- |
+| `grayzn-buffalo` | `bed2c529-4665-4b1b-93e1-473b0bf5b1b3` | 6:48:57 p.m. via GitHub Actions |
+| `grayzn-fb-feed` | `5a8e3bb6-a522-48e4-80cf-6bafbcaac383` | 6:38:42 p.m. via Wrangler |
+
+A normal push to `main` runs [the site deployment workflow](../.github/workflows/deploy.yaml). The release run passed Astro check, build, both regression suites and the names-only Worker secret check before deploying the site. Deploy the Facebook Worker separately from the same revision. This release required no D1 migration or Pages deployment. [GitHub Actions release](https://github.com/joshua-werlein/grayzn-buffalo/actions/runs/46088965741)
+
+### November 29 production verification
+
+- The regular November 27 scan at 7:00 p.m. wrote zero meal slots and logged protection for the existing Black Friday card. The three staff-corrected slots and the manually locked event, including both offers, stayed intact. The Friday Daily Specials import still had one extraction and the Black Friday import still had two. Neither had a pending retry.
+- November 28 and 29 each staged one new poster at parser version 19 after one extraction. Each published Lunch 1 and All Day 1–2. Read-only D1 checks confirmed all six saved values still matched their recorded automation values, with three current slot provenance entries for November 29.
+- The latest scan on each of November 27–29 completed evaluation. The November 27 incident is resolved after its original send. There were no new incident rows or repeat sends through the verification. The weekend checks did not exercise weekday delivery activation.
+- Read-only HTTP smoke checks passed for home, menu, menu JSON, specials, contact, public R2 media, robots, sitemap, web manifest, service worker and the four-post Facebook feed. Anonymous Admin Automation redirected to sign-in. The unsigned webhook verification request returned the expected `403 text/plain` with `no-store`. The legacy menu and `www` redirects still worked, and Cloudflare blocked `/vite.config.ts` with 403.
 
 ### Roll back
 
