@@ -1,5 +1,18 @@
 # Grayz'n Buffalo project status
 
+## November 30 specials reconciliation and alert release
+
+The reviewed implementation deployed with the owner's explicit authorization, Facebook Worker first and matching admin/site release second. The released source is `14b474a886b83af41f38d751ddb2efc5f10524b1` (implementation `263c1d82db49ffa420da0fb92675e5ac0c9d9299` plus test/report line-ending cleanup). [Production closeout](facebook-specials-nov30-deployment.md) · [Implementation and regression report](facebook-specials-nov30-fix.md) · [Successful site workflow](https://github.com/joshua-werlein/grayzn-buffalo/actions/runs/46554297666)
+
+| Service | Active version at 100% | November 30 deployment, Central | Previous rollback version |
+| --- | --- | --- | --- |
+| Facebook `grayzn-fb-feed` | `33d84488-868b-445a-afb3-c08320c97feb` | 7:32:10 PM | `5a8e3bb6-a522-48e4-80cf-6bafbcaac383` |
+| Site/admin `grayzn-buffalo` | `684834eb-5c67-4dc7-9c01-7f55dc52e50b` | 7:45:27 PM | `bed2c529-4665-4b1b-93e1-473b0bf5b1b3` |
+
+CI passed all 515 application tests and 1,932 Worker tests, Astro with zero errors/warnings, production build and the names-only secret preflight. Production comparisons preserved the $9.75 manual Lunch, $14 burgers, $18.75 ribs, both All Day values, edit timestamps, original imports, reconciliation evidence, publication provenance and sent-incident history. Both Workers' bindings, secret names, variables, observability and schedules match the pre-release baseline. Public routes, admin sign-in redirects, private-file WAF blocks and webhook verification passed smoke checks. Six observed Facebook invocations, including the 8:00 PM and 8:30 PM cron runs, completed without exceptions or error logs.
+
+The last eligible complete food scan was 7:30 PM, before deployment. Later cron runs correctly respected the 8 PM processing cutoff. The exact deployed planner checked live evidence through SELECT-only access and reported no required menu write, no rejected sources, both All Day entries already correct and all three newer staff corrections retained. No scan, incident reset, historical backfill, test email or unnecessary data mutation was forced. The old November 30 row remains attention/sent with its original one send; the next naturally eligible poster/scan remains the live end-to-end confirmation opportunity. The historic webhook-receipt telemetry gap also remains documented. Existing unrelated worktrees and recovery archives are preserved.
+
 ## November 27 automation and WAF release
 
 The Facebook release routes one-time gift card offers to Special Events before validating meal weekdays. It checks Black Friday against the holiday date and verified post timing, keeps both printed gift card amounts, and leaves recurring gift card advertising out of meal slots. Admin Automation uses the same classification and blocks daily approval for gift card offers. The rejected promotion had blocked the valid Friday poster, whose numbered meals were already eligible for Lunch 1 and All Day 1–2 under the existing house layout.

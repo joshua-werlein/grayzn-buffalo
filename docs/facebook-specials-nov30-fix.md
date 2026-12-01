@@ -1,6 +1,6 @@
 # November 30 specials reconciliation and alert reliability release
 
-Status: implemented and verified locally on main at `a358a11df0c3a78f635e08ce1e362c4aff66fce7`; production deployment requires owner authorization. No production D1/KV/R2 changes, real test alerts, requeues, configuration changes, commits, pushes or deployments were performed. The owner corrected the website manually; re-read current production state before any later recovery or rollout.
+Status: reviewed and deployed on November 30 with the owner's explicit Worker, site, commit and push authorization. The implementation was verified against base `a358a11df0c3a78f635e08ce1e362c4aff66fce7`; see the [production closeout](facebook-specials-nov30-deployment.md) for final versions, CI results, preserved manual corrections and remaining verification limits. No direct production D1/KV/R2 writes, test emails, forced imports or configuration changes were part of the release.
 
 ## Root causes confirmed from stored production evidence
 
@@ -75,9 +75,9 @@ Each independent incident gets its own grace period. Recovery resolves or intent
 - `tests/fixtures/nov30-facebook-posters.json`: immutable actual morning/weekly/evening imports, original responses, candidates, audit events, provenance and alert snapshot from the investigation.
 - This release report.
 
-Existing unrelated files and all historical evidence were preserved. No dependencies, parser version, bindings, secrets, schedules, SQL migrations or runtime modes were changed. No worktree or temporary branch was created; the primary checkout contains this task's local changes for review.
+Existing unrelated files and all historical evidence were preserved. No dependencies, parser version, bindings, secrets, schedules, SQL migrations or runtime modes were changed. No task worktree or temporary branch was created. The reviewed implementation was committed and pushed from the primary checkout under the owner's later explicit release authorization.
 
-## Replay and verification
+## Pre-deployment replay and verification
 
 Actual November 30 evidence now produces the priced daily lunch. With the recorded later staff lunch correction present, the evening replay produces:
 
@@ -125,9 +125,9 @@ No migration is required. Existing incident-key and proof_json columns hold the 
 
 An older Worker understands the original base keys but cannot maintain the new independent failure identities. On rollback, retain all rows and avoid overlap between old/new versions. Review any ready fingerprinted incidents before resuming old alert evaluation: old code may not refresh their proof. Unknown/uncertain provider acceptance remains quarantined; never clear it as part of rollback.
 
-## Deployment procedure — authorization required
+## Deployment procedure — executed with owner authorization
 
-1. Review the final diff, this report, complete validation results and unchanged production configuration. Confirm HEAD/main and no concurrent unreviewed changes. Committing/pushing is separately controlled; a push to main triggers the site deployment and is not authorized here.
+1. Review the final diff, this report, complete validation results and unchanged production configuration. Confirm HEAD/main and no concurrent unreviewed changes. A push to main triggers the site deployment. The owner explicitly authorized both releases and the necessary commit/push after reviewing this implementation; subsequent releases require their own authorization.
 2. After explicit authorization, deploy the reviewed Facebook Worker with the existing config. The same evidence/reconciliation helpers are also bundled by src/lib/automation-approval.ts for staff suggestions, so a separately authorized site release through the existing GitHub Actions pipeline keeps admin behavior consistent. Worker-first rollout repairs unattended publication; it does not update the old admin bundle. A site commit/push is not authorized by a Worker-only approval. No migrations, settings updates, binding changes, secret changes or cron changes are part of this release. Record its version and retain previous version `5a8e3bb6-a522-48e4-80cf-6bafbcaac383` for rollback.
 3. Allow the normal complete current-day scan. Verify current source IDs, each slot's content/price/provenance, retained staff timestamps, reconciliation outcomes, complete alert evaluation, independent incident keys, grace times and original sent history. Verify `/specials` publicly. Do not send a real test email or force a historical run.
 4. Observe the next normal poster cycle for duplicate prevention and independent failure handling. If verified content is withheld, staff corrections are overwritten, duplicate offers appear or alert fencing/identity fails, stop further rollout and investigate the exact snapshot.
