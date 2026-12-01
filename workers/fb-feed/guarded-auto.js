@@ -85,10 +85,12 @@ export async function reconcileToday(env,{sourceIds,today,weekday,inspectOnly=fa
   const previous=await env.DB.prepare("SELECT value FROM settings WHERE key=?1").bind(DAILY_POST_TIMES).first();
   const prior=previous ? JSON.parse(previous.value) : null;
   if (prior?.day>today) return stage('Concurrent change; nothing written');
-  const publishedTimes=prior?.day===today ? prior.times : {};
+  const publishedTimes=prior?.day===today && prior.weekId===week.id ? prior.times : {};
+  const priorAuthorities=prior?.day===today&&prior.weekId===week.id?prior.authorities??{}:{};
   // Subsequent writes to other slots must not move the bound for legacy slots.
   const legacyPublicationBound=prior?.day===today && prior.weekId===week.id ? prior.legacyBound : weekBound;
   const publications={...publishedTimes};
+  const authorities={...priorAuthorities};
   const {results:groups}=await env.DB.prepare('SELECT * FROM special_groups WHERE collection_id=?1 AND day_of_week=?2').bind(week.collection_id,weekday).all();
   const {results:slots}=await env.DB.prepare(`SELECT s.* FROM special_slots s JOIN special_groups g ON g.id=s.group_id
     WHERE g.collection_id=?1 AND g.day_of_week=?2 ORDER BY s.position`).bind(week.collection_id,weekday).all();
@@ -97,8 +99,7 @@ export async function reconcileToday(env,{sourceIds,today,weekday,inspectOnly=fa
   let weeklyLunchTimes=[];
   const legacyLunch=slots.find(s=>s.position===1 && populatedAutomation(s) && !publishedTimes[`${s.group_id}:1`]
     && groups.some(g=>g.id===s.group_id && g.service==='lunch'));
-  if(legacyLunch && !await env.DB.prepare(`SELECT 1 FROM special_import_events WHERE event_type='review'
-    AND detail LIKE ?1 AND detail NOT LIKE '%; 0 slot(s)%' LIMIT 1`).bind(`GUARDED_AUTO: ${today}; reconciled %`).first()) {
+  if(legacyLunch) {
     const writers=await priorWeeklyWriters(env,week,today);
     weeklyLunchTimes=writers.filter(w=>w.byDay.get(weekday)?.has(legacyLunch.content)).map(w=>w.created);
   }
@@ -109,7 +110,12 @@ export async function reconcileToday(env,{sourceIds,today,weekday,inspectOnly=fa
   const candidates=sources.map(s=>{
     if(s.validation_reason===MEXICAN_NIGHT_SHAPE_ERROR) return {type:'mexican-night'};
     const json=s.processing_status==='failed' ? s.extracted_json : s.candidate_json;
-    try { return staffConfirmedCandidate(JSON.parse(json.replace(/^```(?:json)?\n?|\n?```$/gm,'').trim()),approvalEvents(staffEvents.filter(e=>e.import_id===s.id)),groups,slots); }
+    try {
+      const candidate=staffConfirmedCandidate(JSON.parse(json.replace(/^```(?:json)?\n?|\n?```$/gm,'').trim()),approvalEvents(staffEvents.filter(e=>e.import_id===s.id)),groups,slots);
+      // Raw failed contract-2 readings have no candidate version marker. Route
+      // them through the same current fidelity checks as staged evidence.
+      return env.SPECIALS_EVIDENCE_VERSION==='2'&&Array.isArray(candidate?.offers)&&!('type' in candidate)?{...candidate,evidence_version:2}:candidate;
+    }
     catch { return null; }
   });
   const slotLayout=slots.map(s=>({...s,service:groups.find(g=>g.id===s.group_id)?.service}));
@@ -118,8 +124,8 @@ export async function reconcileToday(env,{sourceIds,today,weekday,inspectOnly=fa
     return Number.isFinite(created) && created<=Date.now() && dateOf(s.fb_created_time)===today ? [i] : [];
   }));
   const postTimes=await verifiedPostTimes(env,sources);
-  const {targets:proposedTargets,rejectedSources:rejected,unresolvedTargets=[],excludedSources=[],offeredBy}=reconcilePosterEvidence(candidates,weekday,existing,
-    {today,slotLayout,verifiedSameDaySources,sourceTimes:sources.map(s=>postTimes.get(s.id))});
+  const {targets:proposedTargets,rejectedSources:rejected,unresolvedTargets=[],excludedSources=[],offeredBy,preservesPublication}=reconcilePosterEvidence(candidates,weekday,existing,
+    {today,slotLayout,verifiedSameDaySources,sourceTimes:sources.map(s=>postTimes.get(s.id)),sourceCaptions:sources.map(s=>s.caption)});
   // The newest post printing this offer. With no per-offer record, the oldest source.
   const postedAt=(service,content)=>{
     const indexes=offeredBy?.(service,content);
@@ -133,6 +139,13 @@ export async function reconcileToday(env,{sourceIds,today,weekday,inspectOnly=fa
     const last=publishedTimes[key];
     const ids=[...new Set([...(last?.time===posted.time ? last.ids : []),...posted.ids])].sort();
     if(last?.time!==posted.time || JSON.stringify(last.ids)!==JSON.stringify(ids)) publications[key]={time:posted.time,ids};
+  };
+  const rememberAuthority=(key,posted)=>{
+    if(!Number.isFinite(posted.time))return;
+    const last=authorities[key]??publishedTimes[key];
+    if(last?.time>posted.time)return;
+    const ids=[...new Set([...(last?.time===posted.time?last.ids:[]),...posted.ids])].sort();
+    if(authorities[key]?.time!==posted.time||JSON.stringify(authorities[key]?.ids)!==JSON.stringify(ids))authorities[key]={time:posted.time,ids};
   };
   const dailySourceIndices=new Set(),nonActionable=[];
   sources.forEach((s,index)=>{
@@ -154,8 +167,13 @@ export async function reconcileToday(env,{sourceIds,today,weekday,inspectOnly=fa
     try { recoveredDaily=!!singleDayLunchEvidence(c); } catch { /* Reconciler already records invalid evidence. */ }
     let recoveredReliable=false;
     try {
-      const daily=singleDayLunchEvidenceV2(c);
-      recoveredReliable=!!daily && !analyzeDailyEvidence(daily).issues.some(i=>i.reason!=='Service not established by evidence');
+      const repaired=singleDayLunchEvidenceV2(c);
+      // Re-evaluate deterministic factual rejections only. A valid first answer
+      // cannot stand in for failed verification, repair, or exhausted AI calls.
+      const factual=String(s.validation_reason??'').split(/;\s*/).every(reason=>
+        /^(?:offer \d+: )?(?:Meal facts differ from original evidence|Uncertain extracted offer)$/.test(reason));
+      const daily=env.SPECIALS_VERIFICATION_STRATEGY==='always'?null:repaired??(factual&&env.SPECIALS_EVIDENCE_VERSION==='2'&&Array.isArray(c?.offers)&&!('type' in c)?c:null);
+      recoveredReliable=!!daily && !analyzeDailyEvidence(daily,{allowUnpriced:true}).issues.some(i=>i.reason!=='Service not established by evidence');
     } catch { /* Invalid original evidence remains rejected. */ }
     const dedicated=['weekly-lunch','mexican-night'].includes(c?.type) && !('offers' in c) && !recoveredDaily;
     if(!dedicated) dailySourceIndices.add(index);
@@ -167,7 +185,8 @@ export async function reconcileToday(env,{sourceIds,today,weekday,inspectOnly=fa
   const staleSlots=new Set();
   const targets=rejected.length ? [] : proposedTargets;
   const rejectedSources=rejected.map(r=>({source_id:sources[r.index].id,fb_post_id:sources[r.index].fb_post_id,reason:r.reason}));
-  const rows=[],createdGroups=[],blocked=rejected.length ? [] : unresolvedTargets.map(t=>({...t,day_of_week:weekday,group_id:null}));
+  const rows=[],createdGroups=[],outcomes=[],blocked=rejected.length ? [] : unresolvedTargets.map(({source,source_indices,...t})=>({...t,
+    source_ids:[...new Set((source_indices??[source]).filter(i=>Number.isInteger(i)&&sources[i]).map(i=>sources[i].id))].sort(),day_of_week:weekday,group_id:null}));
   for (const target of targets) {
     const soup=target.role==='soup';
     const soupId=soupGroupId(week.collection_id,weekday);
@@ -177,9 +196,11 @@ export async function reconcileToday(env,{sourceIds,today,weekday,inspectOnly=fa
       createdGroups.push(group);
       rows.push({group_id:group.id,position:1,content:target.items[0].content,old:group.slots[0]});
       remember(`${group.id}:1`,postedAt(target.service,target.items[0].content));
+      rememberAuthority(`${group.id}:1`,postedAt(target.service,target.items[0].content));
       continue;
     }
-    const block=(item,position,reason,group_id=null)=>blocked.push({day_of_week:weekday,service:target.service,group_id,position,content:item.content,reason});
+    const block=(item,position,reason,group_id=null)=>blocked.push({day_of_week:weekday,service:target.service,group_id,position,content:item.content,reason,
+      source_ids:postedAt(target.service,item.content).ids});
     if (destinations.length!==1 || destinations[0].enabled!==1) {
       target.items.forEach((item,i)=>block(item,i+1,'Missing, disabled or ambiguous destination'));
       continue;
@@ -201,7 +222,7 @@ export async function reconcileToday(env,{sourceIds,today,weekday,inspectOnly=fa
     const eligible=proposed.filter(r=>{
       if (!r.old) { block(r,r.position,'Protected or ineligible destination slot',dest.id); return false; }
       const key=`${r.group_id}:${r.position}`,posted=postedAt(target.service,r.content);
-      const last=publishedTimes[key];
+      const last=priorAuthorities[key]??publishedTimes[key];
       const newerThanWeekly=r.old===legacyLunch && weeklyLunchTimes.length && weeklyLunchTimes.every(time=>posted.time>time);
       const stale=last ? (!(posted.time>=last.time) || (posted.time===last.time && automationValue(r.old)
         && !posted.ids.some(id=>last.ids.includes(id)) && !sameOffer(r.old.content,r.content)))
@@ -209,15 +230,28 @@ export async function reconcileToday(env,{sourceIds,today,weekday,inspectOnly=fa
           && !(Number.isFinite(legacyPublicationBound) && posted.time>legacyPublicationBound);
       if (stale) {
         staleSlots.add(`${target.service}:${r.position}`);
+        if(last && Number.isFinite(posted.time) && posted.time<last.time) {
+          outcomes.push({service:target.service,position:r.position,state:'superseded',source_ids:posted.ids});
+        } else if(automationValue(r.old) && sameOffer(r.old.content,r.content)) {
+          outcomes.push({service:target.service,position:r.position,state:'already_correct',source_ids:posted.ids});
+        } else block(r,r.position,'Existing publication provenance is unresolved',dest.id);
+        return false;
+      }
+      if(preservesPublication?.(target.service,r.content)&&r.old.content===r.content&&!r.old.price&&!r.old.section_link) {
+        rememberAuthority(key,posted);
+        outcomes.push({service:target.service,position:r.position,state:'already_correct',source_ids:posted.ids});
         return false;
       }
       if (facebookMayReplace(r.old,posted.time)) {
+        outcomes.push({service:target.service,position:r.position,state:r.old.content===r.content&&!r.old.price?'already_correct':'publication_required',source_ids:posted.ids});
         remember(key,posted);
+        rememberAuthority(key,posted);
         return true;
       }
       // Staff corrected this slot after the post. Already showing the post's value
       // is no hold at all; anything else is kept until a newer post arrives.
       if (r.old.content!==r.content || r.old.price) block(r,r.position,NEWER_STAFF_EDIT,dest.id);
+      outcomes.push({service:target.service,position:r.position,state:r.old.content===r.content&&!r.old.price?'already_correct':'staff_retained',source_ids:posted.ids});
       return false;
     });
     // A replaced slot drops any separate price or section link: those described the old value.
@@ -226,15 +260,26 @@ export async function reconcileToday(env,{sourceIds,today,weekday,inspectOnly=fa
   }
   // Published meals with no printed price: the plan reproduces these on every
   // scan, so the alert needs no separate record. Soup is never priced.
-  const pricelessOffers=targets.flatMap(t=>t.role==='soup'?[]:t.items.filter(item=>!hasPrintedPrice(item.content)).map(item=>({service:t.service,position:item.position})))
+  const pricelessOffers=targets.flatMap(t=>t.role==='soup'?[]:t.items.filter(item=>!hasPrintedPrice(item.content)).map(item=>({service:t.service,position:item.position,source_ids:postedAt(t.service,item.content).ids})))
     .filter(p=>!staleSlots.has(`${p.service}:${p.position}`) && !blocked.some(b=>b.service===p.service && b.position===p.position));
   const conflictDetail=blocked.length || rejectedSources.length
     ? `GUARDED_AUTO_CONFLICT: ${today}; blocked proposals: ${JSON.stringify(blocked)}${rejectedSources.length ? `; rejected sources: ${JSON.stringify(rejectedSources)}` : ''}` : null;
   const dailySources=sources.filter((_,i)=>dailySourceIndices.has(i));
   const timesChanged=Object.keys(publications).some(key=>publications[key]!==publishedTimes[key]);
+  const authorityChanged=Object.keys(authorities).some(key=>authorities[key]!==priorAuthorities[key]);
+  // Even a hold must freeze the legacy frame before its audit updates the week
+  // save time. Non-actionable announcements do not initialize publication state.
+  const metadataChanged=slots.some(populatedAutomation) && !!(targets.length||blocked.length||rejectedSources.length)
+    && (prior?.day!==today||prior.weekId!==week.id||!Object.hasOwn(prior,'legacyBound'));
   // Only evaluated daily proposals/rejections establish publication coverage.
   // Dedicated weekly/Mexican no-ops must not resolve daily incidents.
-  const withOutcome=(result,revision=week.revision)=>({...result,pricelessOffers,
+  const withOutcome=(result,revision=week.revision)=>({...result,pricelessOffers,outcomes:outcomes.map(o=>o.state==='publication_required'
+    ?{...o,state:result.written?'published':'pending_automatic_recovery'}:o),
+    publicationStatus:result.reason==='Concurrent change; nothing written'?'pending_automatic_recovery'
+      :rejectedSources.length||blocked.some(b=>b.reason!==NEWER_STAFF_EDIT)?result.written?'partially_published':'unresolved'
+      :rows.length&&!result.written?'pending_automatic_recovery':blocked.length?'staff_correction_retained'
+      :outcomes.some(o=>o.state==='superseded')?'superseded':result.written?'fully_published':'already_correct',
+    requiredPublications:rows.map(r=>({service:groups.find(g=>g.id===r.group_id)?.service??'soup',position:r.position,source_ids:postedAt(groups.find(g=>g.id===r.group_id)?.service??'custom',r.content).ids})),
     ...(targets.length || blocked.length || rejectedSources.length ? {alertSnapshot:{
       sources,sourceIds:sources.map(s=>s.id),currentSourceIds:sourceIds,
       parser:parserVersionFor(env),collectionId:week.collection_id,revision,
@@ -248,7 +293,7 @@ export async function reconcileToday(env,{sourceIds,today,weekday,inspectOnly=fa
   // Monitoring uses the same proposal rules, without publication or audit writes.
   if (inspectOnly) return withOutcome({written:false,reason:rows.length?'Publication incomplete':'No unambiguous eligible changes',
     blocked,rejectedSources,requiresWrite:rows.length>0,excludedSourceIds:[...excludedSources.map(s=>sources[s.index].id),...nonActionable.map(i=>sources[i].id),...eventSourceIds]});
-  if (!rows.length && !timesChanged) {
+  if (!rows.length && !timesChanged && !authorityChanged && !metadataChanged) {
     // A conflict recorded earlier today that no longer holds (a fix deployed, or
     // the blocking post resolved) gets one resolution audit, so the review page
     // does not keep showing a stale hold. Nothing else changes.
@@ -305,9 +350,9 @@ export async function reconcileToday(env,{sourceIds,today,weekday,inspectOnly=fa
     : `GUARDED_AUTO: ${today}; reconciled ${sources.length} source(s); ${rows.length} slot(s)${blocked.length ? `; CONFLICT: ${blocked.length} blocked proposal(s), review required` : ''}`;
   const results=await env.DB.batch([
     claim,
-    ...(timesChanged ? [prepare(`INSERT INTO settings(key,value) SELECT ?3,?4 WHERE ${gate}
+    ...(timesChanged||authorityChanged||metadataChanged ? [prepare(`INSERT INTO settings(key,value) SELECT ?3,?4 WHERE ${gate}
       ON CONFLICT(key) DO UPDATE SET value=excluded.value`,week.collection_id,token,DAILY_POST_TIMES,
-      JSON.stringify({day:today,weekId:week.id,legacyBound:Number.isFinite(legacyPublicationBound)?legacyPublicationBound:null,times:publications}))] : []),
+      JSON.stringify({day:today,weekId:week.id,legacyBound:Number.isFinite(legacyPublicationBound)?legacyPublicationBound:null,times:publications,authorities}))] : []),
     ...createdGroups.flatMap(g=>[
       prepare(`INSERT INTO special_groups(id,collection_id,day_of_week,service,label,service_time,sort,enabled)
         SELECT ?3,?1,?4,'custom','Soup','',99,1 WHERE ${gate}`,week.collection_id,token,g.id,weekday),

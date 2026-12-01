@@ -630,6 +630,7 @@ test('alert: a poster failing both destinations sends one email naming both, not
   const {text}=alertMessage('2030-01-09',f.sent[0].code,{detail:f.sent[0].detail});
   assert.match(text,/Also affected: Wing Wednesday section/);assert.match(text,new RegExp(WING_HOLD.prices));
   assert.equal(f.wing().filter(r=>r.state==='attention').length,0);
+  await f.run();await elapse(f);assert.equal(f.sent.length,1,'the combined notification stays deduplicated after a new scan');
 });
 test('alert: once the daily email is sent, a later Wing Wednesday failure gets its own',async t=>{
   const f=alerts(t,{candidate:nightPoster('Wing Night Bone-In Boneless')});

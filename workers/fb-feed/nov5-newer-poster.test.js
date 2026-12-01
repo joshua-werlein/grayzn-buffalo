@@ -93,7 +93,8 @@ test('first scan after upgrade keeps a superseding offer using the legacy week p
   const revision=f.revision();
   await f.scan('2026-11-04T16:40:00Z',[OLD]);
   assert.equal(f.lunch().content,FIXED);
-  assert.equal(f.revision(),revision);
+  assert.equal(f.revision(),revision+1,'unexplained legacy ordering records one actionable hold');
+  assert.match(f.sql("SELECT detail FROM special_import_events WHERE detail LIKE 'GUARDED_AUTO_CONFLICT:%' ORDER BY id DESC LIMIT 1")[0].detail,/Existing publication provenance is unresolved/);
   assert.equal(f.state.aiCalls,2);
   const replacement={...NEW,id:'d3',caption:'later-meal',created:'2026-11-04T16:45:00Z',reading:daily()};
   await f.scan('2026-11-04T16:50:00Z',[replacement]);

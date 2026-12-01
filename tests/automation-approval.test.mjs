@@ -132,6 +132,14 @@ test('complete approval resolves a failed daily source only while its exact staf
   const outcome=await reconcileToday(f.env,args);assert.equal(outcome.rejectedSources.length,0);
   assert.ok(outcome.blocked.every(b=>b.reason==='Protected or ineligible destination slot'));
   f.sql("UPDATE special_slots SET content='Later correction',manual_locked=1 WHERE group_id=? AND position=1",f.slots(2,'lunch')[0].group_id);
+  // The raw Lunch is independently verified. Its newer staff correction is
+  // intentional; losing an obsolete approval does not invalidate its facts.
+  const correctedLunch=await reconcileToday(f.env,args);
+  assert.equal(correctedLunch.rejectedSources.length,0);
+  assert.ok(correctedLunch.blocked.some(b=>b.service==='lunch'&&b.reason==='Newer staff edit retained'));
+  assert.equal(f.slots(2,'lunch')[0].content,'Later correction');
+  // An originally uncertain All Day reading still needs its exact saved approval.
+  f.sql("UPDATE special_slots SET content='Later uncertain correction',manual_locked=1 WHERE group_id=? AND position=1",f.slots(2,'all-day')[0].group_id);
   assert.equal((await reconcileToday(f.env,args)).rejectedSources.length,1);
 });
 test('staff can correct a content price to the retained source evidence amount without approving an unsupported amount',async t=>{

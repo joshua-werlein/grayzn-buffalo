@@ -741,7 +741,7 @@ for(const stage of ['snapshot','assessment','persistence']) test(`failed ${stage
     return s;
   };
   if(stage==='persistence') f.DB.batch=async statements=>{
-    if(statements.some(s=>s.sql.includes('INSERT INTO facebook_alert_incidents'))) {
+    if(statements.some(s=>/(?:INSERT INTO|UPDATE) facebook_alert_incidents/.test(s.sql))) {
       // Force a SQL error inside the transaction after the first statement.
       return batch([statements[0],prepare('INSERT INTO nonexistent_alert_test_table VALUES(1)'),...statements.slice(1)]);
     }
@@ -790,7 +790,7 @@ test('business mutation immediately before evaluation persistence cannot certify
   const f=await failure(t),old=f.row(),batch=f.DB.batch;f.advance(1);
   const context=await beginAlertScan(f.env,'2030-01-09');
   f.DB.batch=async statements=>{
-    if(statements.some(s=>s.sql.includes('INSERT INTO facebook_alert_incidents'))) f.db.exec("UPDATE special_imports SET review_status='dismissed'");
+    if(statements.some(s=>/(?:INSERT INTO|UPDATE) facebook_alert_incidents/.test(s.sql))) f.db.exec("UPDATE special_imports SET review_status='dismissed'");
     return batch(statements);
   };
   await finishAlertScan(f.env,context,f.imports().map(s=>s.id));

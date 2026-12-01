@@ -71,7 +71,7 @@ test('Oct 2 protected All Day 1 preserves staff value, writes other two offers, 
   assert.equal(f.imports()[0].extracted_json,JSON.stringify(oct2()));
   assert.match(audit(f)[0].detail,/2 slot\(s\); CONFLICT: 1/);
   const blocked=JSON.parse(audit(f).at(-1).detail.split('blocked proposals: ')[1]);
-  assert.deepEqual(blocked,[{day_of_week:5,service:'all-day',group_id:id,position:1,content:titleCased[1],reason:'Newer staff edit retained'}]);
+  assert.deepEqual(blocked,[{day_of_week:5,service:'all-day',group_id:id,position:1,content:titleCased[1],reason:'Newer staff edit retained',source_ids:[f.imports()[0].id]}]);
   const events=audit(f),rev=revision(f);
   await f.run();assert.deepEqual(audit(f),events);assert.equal(revision(f),rev);assert.equal(f.state.aiCalls,1);
 });

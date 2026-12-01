@@ -23,7 +23,7 @@ const STAGES = {
   'cross-post agreement': ['Conflicting source offers','Unresolved offer could contradict this offer','Slot contested by another post',
     'Unresolved sibling could compete for this slot','Conflicting or unresolved daily source agreement','Conflicting Wednesday All Day pair'],
   'slot eligibility': ['Additional existing slots prevent replacement','Missing, disabled or ambiguous destination',
-    'Invalid reserved Soup destination','Destination capacity exceeded','Ambiguous existing slot assignment'],
+    'Invalid reserved Soup destination','Destination capacity exceeded','Ambiguous existing slot assignment','Existing publication provenance is unresolved','Publication incomplete'],
   'date check': ['Facebook creation timestamp is invalid, future, or outside the current Chicago date',
     'Printed weekday does not match current Chicago day','Printed calendar date does not match current Chicago date',
     'Poster references another or future date; review required','Numeric weekday does not match current Chicago day',

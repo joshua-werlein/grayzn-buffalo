@@ -31,16 +31,15 @@ test('same cron, night poster processed FIRST: repeats are still recognized from
 });
 test('same cron, the real Oct 5 wording differs ("Cup of Coleslaw" vs "Cup of Soup or Coleslaw"): never merged',()=>{
   const r=plan([day([BLT,'Chicken Salad Sandwich w/ Cup of Soup or Coleslaw - $7.25']),NIGHT]);
-  // The night poster's layout cannot be identified once the known All Day pair fails
-  // to match, so its meals stay unresolved. Its Chicken Salad Sandwich is the same
-  // dish with different sides: it could contradict the day poster's All Day offer,
-  // so All Day is held too. The independently verified Lunch still publishes.
-  assert.deepEqual(services(r),{lunch:['Caesar Salad and a Drink - $9.75']});
+  // The established layout and matching main dishes identify the Nightly prefix.
+  // Different sides still contradict the All Day meal, which stays held.
+  // The independently verified Lunch and Nightly meals still publish.
+  assert.deepEqual(services(r),{lunch:['Caesar Salad and a Drink - $9.75'],nightly:['2 Burgers and 1 Order of Fries - $14','Half Rack Ribs with Mac N Cheese & Coleslaw - $18.75']});
   assert.ok(r.unresolvedTargets.some(u=>u.service==='all-day' && u.reason==='Unresolved offer could contradict this offer'));
 });
-test('same cron, same dish at another price on the night poster: not a repeat; Nightly held',()=>{
+test('same cron, same dish at another price on the night poster: not a repeat; independent Nightly publishes',()=>{
   const r=plan([day(['BLT on Texas Toast w/ Side Salad or Coleslaw - $11.25',CHICKEN]),NIGHT]);
-  assert.ok(!r.targets.some(t=>t.service==='nightly'));
+  assert.equal(services(r).nightly.length,2);assert.ok(!r.targets.some(t=>t.service==='all-day'));
 });
 test('two posts labeling DIFFERENT All Day pairs conflict: All Day held, other services publish',()=>{
   const night={...NIGHT,offers:NIGHT.offers.map((o,i)=>({...o,service_evidence:i<2?'5-10 PM':'All Day'}))};
@@ -52,7 +51,7 @@ test('two posts labeling DIFFERENT All Day pairs conflict: All Day held, other s
 test('earlier cron: repeats recognized from already-published automation with identical text',()=>{
   const r=plan([NIGHT],[{content:BLT},{content:CHICKEN}]);
   assert.deepEqual(services(r).nightly,['2 Burgers and 1 Order of Fries - $14','Half Rack Ribs with Mac N Cheese & Coleslaw - $18.75']);
-  assert.deepEqual(services(r)['all-day'],[PUBLISHED_BLT,CHICKEN]);
+  assert.deepEqual(services(r)['all-day'],[BLT,CHICKEN]);
 });
 
 test('integration: day and night posts found in one cron publish atomically; a staff lock is kept; reruns are idempotent',async t=>{

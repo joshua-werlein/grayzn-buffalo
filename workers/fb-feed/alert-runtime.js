@@ -2,7 +2,7 @@ import {parserVersionFor,classifyCaption} from './classify.js';
 import {reconcileToday,reconcileWeeklyLunch,dailyPosterWeekday,weeklyLunchAlertTargets} from './guarded-auto.js';
 import {verifiedPostTimes} from './graph.js';
 import {staffOwnedSectionSlot,sqlTime} from './mexican-night-defaults.js';
-import {hasPrintedPrice} from './evidence.js';
+import {hasPrintedPrice,serviceFromEvidence} from './evidence.js';
 import {reconcileDelivery} from './delivery.js';
 import {validateCurrentDay,hasWeeklyLunchEvidence,singleDayLunchEvidence,singleDayLunchEvidenceV2,canonicalizeSlotContent,WEEKLY_LUNCH_SHAPE_ERROR,MEXICAN_NIGHT_SHAPE_ERROR} from './reconcile.js';
 import {factKey} from './evidence.js';
@@ -10,7 +10,7 @@ import {deliveryWindow,resolveDeliveryDisplay} from '../../src/lib/delivery.js';
 import {dailyPublicationObservation,importAlertObservation} from './alert-policy.js';
 import {ALERT_GRACE_MS,dispatchAlert,alertEvidenceFence,alertEvidenceReads} from './alert-store.js';
 import {alertTransport} from './alert-email.js';
-import {dailyAlertDetail,deliveryAlertDetail,weeklyAlertDetail,wingAlertDetail,imageAlertDetail,mexicanAlertDetail,eventAlertDetail} from './alert-detail.js';
+import {dailyAlertDetail,deliveryAlertDetail,weeklyAlertDetail,wingAlertDetail,imageAlertDetail,mexicanAlertDetail,eventAlertDetail,NEWER_STAFF_EDIT} from './alert-detail.js';
 import {activeEventsMode} from './event-store.js';
 import {imageImportObservation} from './image-alert.js';
 import {readWingAttention} from './wing-review.js';
@@ -251,7 +251,7 @@ async function assessWing(env,scan,snap,now) {
   // A reposted poster with the same reading is the same incident, not a new one.
   const identity=offers.length ? offers.map(o=>factKey(String(o.content))) : [source.image_hash ?? source.fb_post_id];
   const proposed=offers.map(o=>String(o.content));
-  return outcome('attention',{reason:held.detail,proposed,fingerprint:(await digest([held.detail,identity])).slice(0,16),
+  return outcome('attention',{reason:held.detail,proposed,sourceIds:[source.id],fingerprint:(await digest([held.detail,identity])).slice(0,16),
     detail:wingAlertDetail({day:scan.day,source,reason:held.detail,proposed})});
 }
 
@@ -305,12 +305,12 @@ async function assessMexican(env,scan,snap,now) {
   }
   const {results:events}=await env.DB.prepare(`SELECT detail FROM special_import_events WHERE import_id=?1 AND event_type='review'
     AND (detail LIKE 'GUARDED_MEXICAN_NIGHT:%' OR detail LIKE 'REVIEW_REQUIRED_MEXICAN_SCHEDULE:%')`).bind(source.id).all();
-  const attention=category=>outcome('attention',{detail:mexicanAlertDetail({day:scan.day,source,category})});
+  const attention=category=>outcome('attention',{sourceIds:[source.id],detail:mexicanAlertDetail({day:scan.day,source,category})});
   if(source.processing_status==='staged' && source.validation_result==='ok') {
     if(events.some(e=>e.detail.startsWith('GUARDED_MEXICAN_NIGHT:'))) {
       // Published normally. Missing information is reported, never treated as a failure.
       const entries=unconfirmedMexicanEntries(mexicanReading({candidate_json:source.candidate_json}),groups,slots,ids);
-      return entries.length ? outcome('attention',{cause:'mexican_night_incomplete',
+      return entries.length ? outcome('attention',{cause:'mexican_night_incomplete',sourceIds:[source.id],
         detail:mexicanAlertDetail({day:scan.day,source,category:'Unconfirmed recurring entries',entries})}) : outcome('resolved');
     }
     return attention(events.length ? 'Printed schedule differs' : 'Publication held');
@@ -336,7 +336,9 @@ function assessEvent(scan,snap,now) {
     .sort((a,b)=>String(a.id).localeCompare(String(b.id)));
   if(!held.length) return outcome('resolved');
   const source=sources.find(s=>s.fb_post_id===held[0].source_post_id);
-  return outcome('attention',eventAlertDetail({day:scan.day,source,title:held[0].title,eventDate:held[0].event_date,reason:held[0].review_reason,count:held.length}));
+  return {...outcome('attention',eventAlertDetail({day:scan.day,source,title:held[0].title,eventDate:held[0].event_date,reason:held[0].review_reason,count:held.length})),
+    sourceIds:sources.filter(s=>held.some(e=>e.source_post_id===s.fb_post_id)).map(s=>s.id).sort(),
+    failureIdentity:held.map(e=>[e.id,e.source_post_id,e.review_reason])};
 }
 
 function intentional(s,data,weekday) {
@@ -355,6 +357,49 @@ function staffProtectionOnly(daily,data,day,weekday) {
   return !!detail && detail.protectedCount===blocked.length;
 }
 
+// Stable publication failures, not changing scan snapshots. Keep each source
+// version/service independent; related positions on that poster share a grace
+// and notification. The complete business snapshot still fences every send.
+async function dailyFailures(daily,food,cause,snap,scan,weekday,versionOf) {
+  if(food.state!=='attention') return [];
+  const groups=new Map();
+  const add=(item,kind)=>{
+    const ids=[...new Set(item.source_ids?.length?item.source_ids:item.source_id?[item.source_id]:daily.alertSnapshot?.sourceIds??[])].sort();
+    let service=kind==='priceless'?'unpriced':item.service??'post';
+    if(service==='unknown' && ids.length===1) {
+      try {const c=JSON.parse(snap.data[0].find(s=>s.id===ids[0])?.candidate_json??'null');
+        const heading=serviceFromEvidence(`${c?.day_evidence??''} ${c?.poster_evidence??''}`);
+        if(!['unknown','conflict'].includes(heading))service=heading;
+      } catch { /* Retain explicitly unknown scope. */ }
+    }
+    const versions=[...new Set(ids.map(id=>JSON.stringify(versionOf(id))))].sort();
+    const key=JSON.stringify([versions,service]);
+    if(!groups.has(key))groups.set(key,{ids,service,cause:item.cause??cause,blocked:[],rejected:[],priceless:[],required:[]});
+    else groups.get(key).ids=[...new Set([...groups.get(key).ids,...ids])].sort();
+    groups.get(key)[kind].push(item);
+  };
+  (daily.blocked??[]).forEach((b,index)=>{
+    if(b.reason!==NEWER_STAFF_EDIT && !daily.alertSnapshot?.intentionalBlockedIndices?.includes(index))add(b,'blocked');
+  });
+  (daily.rejectedSources??[]).forEach(r=>add(r,'rejected'));
+  (food.terminalFailures??[]).forEach(r=>add(r,'rejected'));
+  (daily.pricelessOffers??[]).forEach(p=>add(p,'priceless'));
+  if(daily.requiresWrite)(daily.requiredPublications??[]).forEach(p=>add(p,'required'));
+  if(!groups.size)add({source_ids:daily.alertSnapshot?.sourceIds??JSON.parse(scan.source_ids),reason:cause},'blocked');
+  const observations=[];
+  for(const g of groups.values()) {
+    const identity=[[...new Set(g.ids.map(id=>JSON.stringify(versionOf(id))))].sort(),g.service,[...new Set([...g.blocked,...g.rejected].map(i=>i.cause??i.reason??cause))].sort(),g.priceless.length?'unpriced':'',g.required.length?'publication_incomplete':''];
+    const fingerprint=(await digest(identity)).slice(0,32);
+    const retained=(daily.blocked??[]).filter((b,index)=>b.reason===NEWER_STAFF_EDIT||daily.alertSnapshot?.intentionalBlockedIndices?.includes(index));
+    const detail=dailyAlertDetail({...daily,blocked:[...g.blocked,...retained],rejectedSources:g.rejected,pricelessOffers:g.priceless},snap.data,scan.day,weekday);
+    observations.push({state:'attention',cause:g.cause,fingerprint,sourceIds:g.ids,sourceVersions:g.ids.map(versionOf),service:g.service,detail});
+  }
+  return observations.sort((a,b)=>{
+    const time=o=>Math.min(...o.sourceIds.map(id=>Date.parse(snap.data[0].find(s=>s.id===id)?.fb_created_time)).filter(Number.isFinite));
+    return time(a)-time(b)||a.fingerprint.localeCompare(b.fingerprint);
+  });
+}
+
 async function assess(env,scan,snap) {
   // Daily classification and fallback editor links only use weeks covering today.
   const [imports,weeks,...rest]=snap.data;
@@ -362,12 +407,17 @@ async function assess(env,scan,snap) {
   const now=Date.now(),w=deliveryWindow(new Date(now)),sourceIds=JSON.parse(scan.source_ids);
   const sources=snap.data[0].filter(s=>currentSource(s,scan,now));
   const eligible=sources.filter(s=>['pending','accepted'].includes(s.review_status));
+  const verifiedTimes=await verifiedPostTimes(env,snap.data[0]);
+  const versionOf=id=>{
+    const source=snap.data[0].find(s=>s.id===id);
+    return [source?.fb_post_id??id,source?.image_hash??null,source?.caption_hash??'',verifiedTimes.get(id)??null];
+  };
   const daily=await reconcileToday(env,{sourceIds,today:scan.day,weekday:w.weekday,inspectOnly:true});
   let food=dailyPublicationObservation(daily),cause='publication_blocked';
   // Retries keep the same downstream veto as the publication pipeline.
   if(eligible.some(s=>['pending','processing'].includes(s.processing_status))) food={state:'pending'};
   else {
-    const terminal=eligible.find(s=>{
+    const terminal=eligible.filter(s=>{
       if(dedicated(s) || daily.excludedSourceIds?.includes(s.id) || intentional(s,snap.data,w.weekday)) return false;
       // A current read-only reconciliation covers recoverable historical failed
       // evidence. Staged/ok alone never proves that publication succeeded.
@@ -379,9 +429,11 @@ async function assess(env,scan,snap) {
       return caption.day===w.weekday && ['week','ambiguous'].includes(caption.kind)
         && importAlertObservation(s,{eligible:true,resolution:'unresolved'}).state==='attention';
     });
-    if(terminal) {
-      food={state:'attention'};
-      cause=importAlertObservation(terminal,{eligible:true,resolution:'unresolved'}).code;
+    if(terminal.length) {
+      const terminalFailures=terminal.map(s=>({source_id:s.id,service:s.target_service??'post',reason:s.validation_reason,
+        cause:importAlertObservation(s,{eligible:true,resolution:'unresolved'}).code}));
+      food={state:'attention',terminalFailures};
+      cause=terminalFailures[0].cause;
     } else if(daily.requiresWrite && food.state!=='suppressed') food={state:'attention'};
     // Staff corrections newer than the post, as the only hold, are not a failure; no email.
     else if(food.state==='attention' && staffProtectionOnly(daily,snap.data,scan.day,w.weekday)) food={state:'suppressed'};
@@ -400,6 +452,11 @@ async function assess(env,scan,snap) {
     if(expected.expectedActive) delivery.state=resolveDeliveryDisplay(manual,saved,new Date(now))==='available'?'resolved':'attention';
     else if(['pending','withheld'].includes(expected.status)) delivery.state='pending';
   }
+  if(delivery.state==='attention') {
+    delivery.sourceIds=(expected.sourceOutcomes??[]).filter(s=>s.status==='available').map(s=>s.id).sort();
+    delivery.sourceVersions=delivery.sourceIds.map(versionOf);
+    delivery.fingerprint=(await digest([[...new Set(delivery.sourceVersions.map(v=>JSON.stringify(v)))].sort(),'delivery_failed',w.expiresAt])).slice(0,32);
+  }
   // Diagnostics for the email only; never part of the state, cause or proof.
   const detail=dailyAlertDetail(daily,snap.data,scan.day,w.weekday);
   const deliveryDetail=deliveryAlertDetail(snap.data,expected,now);
@@ -412,14 +469,9 @@ async function assess(env,scan,snap) {
   try {mexican=await assessMexican(env,scan,snap,now);} catch {safeError();}
   let event={state:'pending',cause:'special_event_held',detail:null};
   try {event=assessEvent(scan,snap,now);} catch {safeError();}
-  // The same held poster as an unsent daily alert: one email that names both.
-  // Once the daily email has gone, Wing Wednesday needs its own.
-  if(wing.state==='attention' && food.state==='attention' && detail) {
-    const dailyOpen=await env.DB.prepare(`SELECT 1 FROM facebook_alert_incidents WHERE incident_key=?1 AND dispatch_state<>'ready'`).bind(`${scan.day}:daily:publication_blocked`).first();
-    if(!dailyOpen) {
-      detail.wingWednesday={reason:wing.detail?.reason,editorUrl:wing.detail?.editorUrl};
-      wing={...wing,state:'suppressed',fingerprint:undefined,detail:null};
-    }
+  for(const observed of [mexican,event])if(observed.state==='attention') {
+    observed.sourceVersions=observed.sourceIds.map(versionOf);
+    observed.fingerprint=(await digest([[...new Set(observed.sourceVersions.map(v=>JSON.stringify(v)))].sort(),observed.cause,observed.failureIdentity??observed.detail?.category])).slice(0,32);
   }
   const images={};
   for(const source of sources) {
@@ -434,9 +486,57 @@ async function assess(env,scan,snap) {
       catch {covered=true;}
     }
     const observation=covered?{state:'suppressed',cause:'automation_failed'}:imageImportObservation(source);
-    images[scope]={...observation,detail:imageAlertDetail({day:scan.day,source,category:observation.category})};
+    const sourceVersions=[versionOf(source.id)];
+    images[scope]={...observation,sourceIds:[source.id],sourceVersions,
+      ...(observation.state==='attention'?{fingerprint:(await digest([sourceVersions,observation.cause,observation.category])).slice(0,32)}:{}),
+      detail:imageAlertDetail({day:scan.day,source,category:observation.category})};
   }
-  return {daily:{state:food.state,cause,detail},delivery,weekly,wing,mexican,event,...images};
+  const failures=await dailyFailures(daily,food,cause,snap,scan,w.weekday,versionOf);
+  for(const failure of failures)if(failure.detail)failure.detail.delivery=deliveryDetail;
+  // Group a Wing hold only with an unsent failure from the SAME poster. A
+  // different Lunch failure must not consume its grace period or notification.
+  const related=wing.state==='attention'&&failures.find(f=>wing.sourceIds?.some(id=>f.sourceIds.includes(id)));
+  if(related?.detail) {
+    const {results:sent}=await env.DB.prepare("SELECT incident_key,proof_json FROM facebook_alert_incidents WHERE day=?1 AND scope='daily' AND dispatch_state<>'ready'").bind(scan.day).all();
+    const coveredElsewhere=sent.some(row=>{
+      try {const proof=JSON.parse(row.proof_json??'null');
+        return proof?.fingerprint!==related.fingerprint && (proof?.wingFingerprint===wing.fingerprint
+          || !proof?.fingerprint&&row.incident_key===`${scan.day}:daily:publication_blocked`);
+      } catch {return row.incident_key===`${scan.day}:daily:publication_blocked`;}
+    });
+    if(!coveredElsewhere) {
+      related.wingFingerprint=wing.fingerprint;
+      related.detail.wingWednesday={reason:wing.detail?.reason,editorUrl:wing.detail?.editorUrl};
+      if(detail)detail.wingWednesday=related.detail.wingWednesday;
+      wing={...wing,state:'suppressed',fingerprint:undefined,detail:null};
+    }
+  }
+  return {daily:{state:food.state,cause,detail,failures},delivery,weekly,wing,mexican,event,...images};
+}
+
+// Retain the first daily key for compatibility and sent history. Later distinct
+// failures get stable keys. A legacy key is attributed only to sources already
+// posted at its original observation, never to a later evening poster.
+async function recordIndependent(env,scan,scope,code,observation,evidence,writeToken) {
+  const base=`${scan.day}:${scope}:${code}`;
+  const old=await env.DB.prepare('SELECT * FROM facebook_alert_incidents WHERE incident_key=?1').bind(base).first();
+  let priorProof;try {priorProof=JSON.parse(old?.proof_json??'null');}catch { /* Legacy record. */ }
+  let binding=priorProof?.fingerprint;
+  const failures=observation.failures??(observation.state==='attention'&&observation.fingerprint?[observation]:[]);
+  if(!binding)binding=(old?failures.find(f=>f.sourceVersions?.length&&f.sourceVersions.every(v=>Number.isFinite(v[3])&&v[3]<=old.first_seen_ms)):failures[0])?.fingerprint??(old?'legacy-retired':undefined);
+  const active=failures.map(f=>({key:f.fingerprint===binding?base:`${base}:${f.fingerprint}`,observation:f}));
+  const keys=active.map(f=>f.key);
+  const state=['pending','suppressed'].includes(observation.state)?observation.state:'resolved';
+  const statements=[env.DB.prepare(`UPDATE facebook_alert_incidents SET state=?3,observed_ms=?4
+    WHERE day=?1 AND scope=?6 AND incident_key NOT IN (SELECT value FROM json_each(?2)) AND observed_ms<=?4
+      AND EXISTS(SELECT 1 FROM facebook_alert_scans WHERE day=?1 AND token=?5 AND completed_ms IS NOT NULL)`)
+    .bind(scan.day,JSON.stringify(keys),state,scan.started_ms,writeToken,scope)];
+  for(const f of active)statements.push(recordVerified(env,scan,scope,f.observation,evidence,writeToken,f.key));
+  // Keep the binding in a recovered base proof so a recurrence of another
+  // source never inherits its sent timestamp. Do not create empty incidents.
+  if(old&&!keys.includes(base))statements.push(recordVerified(env,scan,scope,{...observation,state,fingerprint:binding,
+    ...(priorProof?.wingFingerprint?{wingFingerprint:priorProof.wingFingerprint}:{})},evidence,writeToken,base));
+  return statements;
 }
 
 // Weekly Lunch and Wing Wednesday: the current failure has its own fingerprinted key.
@@ -457,6 +557,7 @@ function recordVerified(env,scan,scope,observation,evidence,writeToken,incidentK
   const deliveryEnd=Date.parse(deliveryWindow(new Date(scan.completed_ms)).expiresAt);
   const proof=JSON.stringify({version:PROOF_VERSION,token:scan.token,hash:evidence.hash,cause:observation.cause,parser:scan.parser,
     ...(observation.fingerprint?{fingerprint:observation.fingerprint}:{}),
+    ...(observation.wingFingerprint?{wingFingerprint:observation.wingFingerprint}:{}),
     expires_ms:scope==='delivery' ? Math.min(scan.completed_ms+FRESH_MS,deliveryEnd) : scan.completed_ms+FRESH_MS});
   return env.DB.prepare(`INSERT INTO facebook_alert_incidents
     (incident_key,day,scope,code,state,first_seen_ms,observed_ms,due_ms,proof_json)
@@ -464,9 +565,9 @@ function recordVerified(env,scan,scope,observation,evidence,writeToken,incidentK
       WHERE day=?2 AND token=?9 AND completed_ms IS NOT NULL)
       AND (?5='attention' OR EXISTS(SELECT 1 FROM facebook_alert_incidents WHERE incident_key=?1))
     ON CONFLICT(incident_key) DO UPDATE SET state=excluded.state,observed_ms=excluded.observed_ms,proof_json=excluded.proof_json,
-      first_seen_ms=CASE WHEN facebook_alert_incidents.state='attention' AND excluded.state='attention'
+      first_seen_ms=CASE WHEN facebook_alert_incidents.sent_ms IS NOT NULL OR (facebook_alert_incidents.state='attention' AND excluded.state='attention')
         THEN facebook_alert_incidents.first_seen_ms ELSE excluded.first_seen_ms END,
-      due_ms=CASE WHEN facebook_alert_incidents.state='attention' AND excluded.state='attention'
+      due_ms=CASE WHEN facebook_alert_incidents.sent_ms IS NOT NULL OR (facebook_alert_incidents.state='attention' AND excluded.state='attention')
         THEN facebook_alert_incidents.due_ms ELSE excluded.due_ms END
     WHERE excluded.observed_ms>=facebook_alert_incidents.observed_ms`)
     .bind(incidentKey ?? `${scan.day}:${scope}:${code}`,scan.day,scope,code,observation.state,scan.started_ms,
@@ -485,11 +586,13 @@ export async function revalidateAlert(env,row,{withEvidence=false}={}) {
   if(!scan?.completed_ms || scan.evaluation_state!=='complete' || !scan.evaluated_ms || !scan.source_ids || scan.completed_ms>now || now-scan.completed_ms>FRESH_MS) return false;
   const before=await snapshot(env,scan,proof.version);
   if(!before || before.hash!==proof.hash) return false;
-  const outcome=(await assess(env,scan,before))[row.scope];
+  const assessed=(await assess(env,scan,before))[row.scope];
+  const outcome=row.scope==='daily' && proof.fingerprint ? assessed?.failures?.find(f=>f.fingerprint===proof.fingerprint) : assessed;
   const after=await snapshot(env,scan,proof.version,before.targets);
   // A weekly or Wing Wednesday proof authorizes only the same failure fingerprint.
   const valid=outcome?.state==='attention' && outcome.cause===proof.cause && after?.hash===proof.hash
-    && (!['weekly','wing'].includes(row.scope) || (!!proof.fingerprint && outcome.fingerprint===proof.fingerprint && row.incident_key.endsWith(`:${proof.fingerprint}`)));
+    && (!(row.scope.startsWith('image_')||['weekly','wing','mexican','event','delivery'].includes(row.scope)) || (!!proof.fingerprint && outcome.fingerprint===proof.fingerprint
+      && (!['weekly','wing'].includes(row.scope)||row.incident_key.endsWith(`:${proof.fingerprint}`))));
   return valid && withEvidence?{...after,detail:outcome.detail ?? null}:valid;
 }
 
@@ -563,7 +666,10 @@ export async function finishAlertScan(env,context,sourceIds,options={}) {
       env.DB.prepare(`UPDATE facebook_alert_scans SET token=?3
         WHERE day=?1 AND token=?2 AND completed_ms IS NOT NULL ${fence.sql}`)
         .bind(scan.day,scan.token,writeToken,...fence.args),
-      ...['daily','delivery','mexican','event'].map(scope=>recordVerified(env,scan,scope,outcomes[scope],before,writeToken)),
+      ...await recordIndependent(env,scan,'daily','publication_blocked',outcomes.daily,before,writeToken),
+      ...await recordIndependent(env,scan,'delivery','delivery_failed',outcomes.delivery,before,writeToken),
+      ...await recordIndependent(env,scan,'mexican','mexican_night_failed',outcomes.mexican,before,writeToken),
+      ...await recordIndependent(env,scan,'event','special_event_held',outcomes.event,before,writeToken),
       ...recordFingerprinted(env,scan,'weekly','weekly_lunch_failed',outcomes.weekly,before,writeToken),
       ...recordFingerprinted(env,scan,'wing','wing_wednesday_failed',outcomes.wing,before,writeToken),
       // A removed/superseded post cannot leave an unsent technical alert live.
@@ -572,7 +678,7 @@ export async function finishAlertScan(env,context,sourceIds,options={}) {
           AND scope NOT IN (SELECT value FROM json_each(?3))
           AND EXISTS(SELECT 1 FROM facebook_alert_scans WHERE day=?1 AND token=?4 AND completed_ms IS NOT NULL)`)
         .bind(scan.day,scan.started_ms,JSON.stringify(imageScopes),writeToken),
-      ...imageScopes.map(scope=>recordVerified(env,scan,scope,outcomes[scope],before,writeToken)),
+      ...(await Promise.all(imageScopes.map(scope=>recordIndependent(env,scan,scope,'automation_failed',outcomes[scope],before,writeToken)))).flat(),
       env.DB.prepare(`UPDATE facebook_alert_scans SET token=?3,evaluated_ms=?4,evaluation_state='complete',evaluation_error=NULL
         WHERE day=?1 AND token=?2`).bind(scan.day,writeToken,scan.token,Date.now()),
     ]);

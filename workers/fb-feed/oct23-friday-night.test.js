@@ -39,7 +39,7 @@ test('production October 23, both orders: three Friday Nightly specials; All Day
 test('evening poster after the morning publication: published All Day automation identifies the repeat',()=>{
   const r=route([night()],{existing:ALL_DAY.map(content=>({content}))});
   assert.deepEqual(items(r,'nightly'),NIGHTLY);
-  assert.deepEqual(items(r,'all-day'),['Grilled Ham and Cheese w/Cup of Soup or Coleslaw $7.25']);
+  assert.deepEqual(items(r,'all-day'),[ALL_DAY[1]]);
 });
 
 test('without any All Day evidence for today the Friday Night poster stays held',()=>{
