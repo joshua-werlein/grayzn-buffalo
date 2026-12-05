@@ -5,7 +5,7 @@ import test from 'node:test';
 import {hoursDate,hoursExpiry,hoursInstant} from '../../src/lib/temporary-hours-time.js';
 import {hoursPresentation,staffHoursInput} from '../../src/lib/temporary-hours.js';
 import {deliveryWindow,resolveDeliveryDisplay} from '../../src/lib/delivery.js';
-import {decodeHoursReading,mergeHoursEvidence,parseHoursEvidence} from './temporary-hours-evidence.js';
+import {decodeHoursReading,hoursRequest,mergeHoursEvidence,parseHoursEvidence} from './temporary-hours-evidence.js';
 import {claimHoursAlert,claimHoursRead,readHoursRows,recordHoursRecheck,saveHoursSource,saveStaffHours,
   sourceRecord,unsettledHoursNotices,withdrawHoursSource} from './temporary-hours-store.js';
 import worker,{runImportPipeline} from './worker.js';
@@ -97,6 +97,18 @@ test('finite operating evidence, corrections, exact dates and deterministic conf
   assert.equal(decodeHoursReading({response:'```json\n{"operating_hours":[],"uncertainties":[]}\n```'})?.uncertainties.length,0);
   assert.equal(decodeHoursReading({response:{operating_hours:[exact],uncertainties:[],extra:true}}),null);
   assert.equal(decodeHoursReading({response:'{"operating_hours":[4],"uncertainties":[]}' }),null);
+});
+
+test('Gemma receives uncertainty first and a truncated hours quote remains unpublished',()=>{
+  const request=hoursRequest('data:image/jpeg;base64,fixture',false);
+  const {schema}=request.response_format.json_schema;
+  assert.deepEqual(Object.keys(schema.properties),['uncertainties','operating_hours']);
+  assert.deepEqual(schema.required,['uncertainties','operating_hours']);
+  assert.equal(request.max_completion_tokens,700);
+  const unfinished={choices:[{finish_reason:'length',message:{content:`{"operating_hours":[${JSON.stringify(exact)}]${' \n'.repeat(250)}`}}]};
+  assert.equal(decodeHoursReading(unfinished),null);
+  const completed={choices:[{finish_reason:'stop',message:{content:JSON.stringify({uncertainties:[],operating_hours:[exact]})}}]};
+  assert.deepEqual(mergeHoursEvidence([],decodeHoursReading(completed),publish),{notices:[closure],uncertain:false});
 });
 
 test('Chicago expiry crosses the year and DST without inventing an explicit clock instant',()=>{
@@ -360,4 +372,30 @@ test('the rollout cutoff limits discovery without changing exact-source recovery
   assert.equal(windows[0].since,Math.ceil(cutoff/1000));
   await runHoursPipeline(env,deps,{now:now+3*86400000});
   assert.equal(windows[1].since,Math.floor((now+86400000)/1000));
+});
+
+test('pinned replay verifies fresh image bytes and requires its cache before inference',async t=>{
+  const {db,sqlite,publicRows}=fixture(t);
+  const now=Date.parse('2026-12-07T17:00:00Z');
+  t.mock.method(Date,'now',()=>now);
+  const postId='123_7',image='https://images.fbcdn.net/closure.png';
+  const bytes=Uint8Array.from([137,80,78,71,13,10,26,10]);
+  const hash=Buffer.from(await crypto.subtle.digest('SHA-256',bytes)).toString('hex');
+  const post={id:postId,created_time:new Date(publish).toISOString(),full_picture:image};
+  t.mock.method(globalThis,'fetch',async url=>String(url)===image
+    ?new Response(bytes,{headers:{'Content-Type':'image/png'}}):Response.json(post));
+  let inferences=0;
+  const env={DB:db,TEMPORARY_HOURS_MODE:'REPLAY_ONLY',TEMPORARY_HOURS_REPROCESS_POST_ID:postId,
+    TEMPORARY_HOURS_REPROCESS_IMAGE_SHA256:hash,FB_PAGE_ID:'123',FB_SYSTEM_TOKEN:'test',AI:{run(){inferences++;}}};
+  const job={messages:[{body:{type:'temporary-hours-reprocess',postId}}]};
+  await assert.rejects(worker.queue(job,{...env,TEMPORARY_HOURS_REPROCESS_IMAGE_SHA256:'0'.repeat(64)}));
+  await assert.rejects(worker.queue(job,env));
+  assert.deepEqual(await publicRows(now),[]);
+  sqlite.prepare("INSERT INTO temporary_hours(id,kind,state,attempts,reading_json,updated_ms) VALUES(?,'image','pending',2,?,?)")
+    .run('image:'+hash,JSON.stringify({uncertainties:[],operating_hours:[exact]}),now);
+  await worker.queue(job,env);
+  await worker.queue(job,env);
+  assert.equal(inferences,0);
+  assert.equal(sqlite.prepare("SELECT attempts FROM temporary_hours WHERE kind='image'").get().attempts,2);
+  assert.equal((await publicRows(now)).length,1);
 });

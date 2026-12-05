@@ -12,10 +12,12 @@ export function hoursRequest(image, reread) {
     ],
     max_completion_tokens: 700, temperature: 0, chat_template_kwargs: {enable_thinking:false},
     response_format: {type:'json_schema',json_schema:{name:'temporary_hours',schema:{
-      type:'object',additionalProperties:false,required:['operating_hours','uncertainties'],
+      // Gemma exhausted the completion budget after the hours array when
+      // another required field followed it. Keep the quotation array last.
+      type:'object',additionalProperties:false,required:['uncertainties','operating_hours'],
       properties:{
-        operating_hours:{type:'array',maxItems:8,items:{type:'string',maxLength:600}},
         uncertainties:{type:'array',maxItems:4,items:{type:'string',maxLength:160}},
+        operating_hours:{type:'array',maxItems:8,items:{type:'string',maxLength:600}},
       },
     }}},
   };

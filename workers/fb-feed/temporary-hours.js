@@ -42,7 +42,11 @@ async function extract(env,input,cached,reread,now) {
   try {
     const response=await env.AI.run(HOURS_MODEL,hoursRequest(input.dataUrl,reread));
     reading=decodeHoursReading(response);
-    if (!reading) console.warn('Temporary hours inference returned invalid evidence', {reread});
+    if (!reading) console.warn('Temporary hours inference returned invalid evidence', {
+      reread,
+      truncated:response?.choices?.[0]?.finish_reason==='length',
+      completionTokens:Number.isSafeInteger(response?.usage?.completion_tokens)?response.usage.completion_tokens:null,
+    });
   } catch (error) {
     // Keep diagnostics bounded. Provider errors may echo the input image.
     const code=Number.isSafeInteger(error?.code)?error.code:null;
@@ -53,7 +57,7 @@ async function extract(env,input,cached,reread,now) {
 
 // Post time can advance only for verified different text or image bytes. A
 // comment bump, rotated CDN signature, or late Graph snapshot cannot take precedence.
-async function evaluateSource(env, raw, deps, now) {
+async function evaluateSource(env, raw, deps, now, expectedImageHash) {
   const {id}=raw, created=Date.parse(raw.created_time), observed=Date.parse(raw.updated_time ?? raw.created_time);
   if (!postIdMatches(env.FB_PAGE_ID,id) || !(created<=observed && observed<=now)) return 'invalid';
   const prior=await sourceRecord(env.DB,id);
@@ -61,10 +65,13 @@ async function evaluateSource(env, raw, deps, now) {
   const caption=textOf(raw.message);
   const hint=imageHint(raw,observed);
   if (hint===null) return 'pending';
-  if (prior && caption===prior.caption && hint===prior.image_hint) return 'unchanged';
+  if (prior && caption===prior.caption && hint===prior.image_hint) {
+    return expectedImageHash && prior.image_hash!==expectedImageHash ? 'unexpected-image' : 'unchanged';
+  }
   const input=hint?await imageInput(env,raw,deps.readImage,deps.encodeImage):null;
   if (hint && !input) return 'pending';
   const hash=input?.hash ?? null;
+  if (expectedImageHash && hash!==expectedImageHash) return 'unexpected-image';
   const changed=!prior || prior.caption!==caption || prior.image_hash!==hash;
   const evidenceMs=!prior?created:changed?observed:prior.evidence_ms;
   if (prior && changed && evidenceMs<=prior.evidence_ms) return 'pending';
@@ -77,6 +84,7 @@ async function evaluateSource(env, raw, deps, now) {
   }
   const captions=caption?caption.split(/\r?\n/).filter(Boolean):[];
   const cached=input?await imageRecord(env.DB,hash):null;
+  if (expectedImageHash && !cached?.reading_json) return 'pending';
   const reading=input?await extract(env,input,cached,false,now):emptyReading;
   if (!reading && (!cached || cached.attempts<2)) return 'pending';
   let draft=mergeHoursEvidence(captions,reading ?? emptyReading,evidenceMs);
@@ -118,8 +126,12 @@ export async function replayHoursPost(env,deps,id,now=Date.now()) {
   if (!hoursReplayEnabled(env) || !env.DB || !env.FB_SYSTEM_TOKEN || !postIdMatches(env.FB_PAGE_ID,id)
     || id!==env.TEMPORARY_HOURS_REPROCESS_POST_ID) return;
   if ((await sourceRecord(env.DB,id))?.state==='deleted') return;
+  const expectedImageHash=env.TEMPORARY_HOURS_REPROCESS_IMAGE_SHA256;
+  if (expectedImageHash && !/^[a-f0-9]{64}$/.test(expectedImageHash)) throw new Error('Invalid temporary hours replay image pin');
   const post=await getHoursPost(env,id,now);
-  if (!post || (await evaluateSource(env,post,deps,now))==='pending') {
+  // An image-pinned replay uses verified cached evidence and makes no AI calls.
+  const outcome=post && await evaluateSource(expectedImageHash?{...env,AI:null}:env,post,deps,now,expectedImageHash);
+  if (!outcome || outcome==='pending' || outcome==='unexpected-image') {
     throw new Error('Temporary hours replay could not verify its source');
   }
 }
