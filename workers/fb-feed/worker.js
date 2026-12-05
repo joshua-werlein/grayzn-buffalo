@@ -1,6 +1,8 @@
 import {buildExtractionRequest, buildWeeklyLunchExtractionRequest, buildMexicanNightExtractionRequest,buildReliableExtractionRequest} from './extraction.js';
 import {analyzeDailyEvidence,normalizeEvidenceOffer,factKey,serviceFromEvidence,normalizeWeeklyRange,weeklyEntryEvidence,sameMealFacts,sameMenuItemFacts,hasUnresolvedUncertainty} from './evidence.js';
 import {isFullDayClosure} from '../../src/lib/special-closure.js';
+import {hoursEnabled,hoursReplayEnabled,replayHoursPost,runHoursPipeline} from './temporary-hours.js';
+import {HOURS_EXTRACT_DETAIL} from './temporary-hours-store.js';
 import { classifyCaption, parserVersionFor, confidentMexicanNightCaption } from './classify.js';
 import { reconcileToday, pruneImportHistory, reconcileWeeklyLunch, reconcileMexicanNight } from './guarded-auto.js';
 import {reconcileWingWednesday,recordWingScan} from './wing-wednesday.js';
@@ -347,16 +349,16 @@ export function chicagoDayWindow(now) {
 // Returns null for ANY failed or incomplete retrieval (HTTP error, malformed
 // body, broken/looping pagination, page limit, exception). Only a complete scan
 // returns an array, which may legitimately be empty.
-async function fetchScanPosts(env, now, window) {
+async function fetchScanPosts(env, now, window, {maxPages=10,pageSize=100}={}) {
   const url = new URL(`https://graph.facebook.com/${GRAPH_API_VERSION}/${env.FB_PAGE_ID}/posts`);
   url.search = new URLSearchParams({
     fields: 'id,message,created_time,updated_time,permalink_url,full_picture',
-    since: String(window.since), until: String(window.until), limit: '100',
+    since: String(window.since), until: String(window.until), limit: String(pageSize),
   }).toString();
   const posts = new Map(), cursors = new Set();
   try {
-    // Page only within today's bounds; never fall back to a recent-post scan.
-    for (let page=0;page<10;page++) {
+    // Every caller supplies its own complete window and page bound.
+    for (let page=0;page<maxPages;page++) {
       const response = await fetch(url, { headers: { Authorization: `Bearer ${env.FB_SYSTEM_TOKEN}` }, signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS) });
       if (!response.ok) return null;
       const result = await response.json();
@@ -376,10 +378,10 @@ async function fetchScanPosts(env, now, window) {
   return null;
 }
 
-async function readImportImage(env, post) {
+async function readImportImage(env, post, {strict=false}={}) {
   if (!post.full_picture) return { imageR2Key: null, imageHash: null };
   try {
-    const response = await fetch(post.full_picture, {signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS)});
+    const response = await fetch(post.full_picture, {signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS), ...(strict?{redirect:'manual'}:{})});
     if (!response.ok) return {imageR2Key:null,imageHash:null,
       transient:isTransientFailure({status:response.status}),reason:`Image HTTP ${response.status}`};
     const format = imageFormat(response.headers.get('content-type'));
@@ -428,7 +430,7 @@ async function arrayBufferToBase64(buffer) {
 
 // Each extract event reserves one actual provider invocation, including failures/retries.
 // A crash between reservation and invocation conservatively consumes that reservation.
-const AI_COUNT_SQL = `(SELECT count(*) FROM special_import_events WHERE event_type='extract'
+const AI_COUNT_SQL = `(SELECT count(*) FROM special_import_events WHERE event_type='extract' AND detail<>'${HOURS_EXTRACT_DETAIL}'
   AND julianday(occurred_at)>=julianday(?1) AND julianday(occurred_at)<julianday(?2))
   + (SELECT count(*) FROM special_imports i WHERE julianday(i.processed_at)>=julianday(?1)
     AND julianday(i.processed_at)<julianday(?2)
@@ -1052,17 +1054,23 @@ export async function requeueFailedImport(env, importId) {
   return {requeued: true, id: importId};
 }
 
+const hoursDependencies={fetchPosts:fetchScanPosts,readImage:readImportImage,encodeImage:arrayBufferToBase64};
 export default {
   async scheduled(_controller, env, ctx) {
     ctx.waitUntil(refreshFeed(env));
     ctx.waitUntil(runImportPipeline(env).catch((err) => console.error('Import pipeline fatal error', String(err))));
+    if (hoursEnabled(env)) ctx.waitUntil(runHoursPipeline(env,hoursDependencies)
+      .catch(()=>console.error('Temporary hours scan failed')));
   },
   // Webhooks refresh the feed as before. A due AI retry wakes up the same
   // complete-day import once per batch, with no need for a separate feed refresh.
   // A pipeline error is rethrown so Queues retries the batch, then dead-letters it.
   async queue(batch, env) {
     const webhook = batch.messages.some(({body}) => body?.type==='facebook-feed-change');
-    try {
+    const hoursRetry=batch.messages.some(({body})=>body?.type==='temporary-hours-recheck');
+    const replayId=env.TEMPORARY_HOURS_REPROCESS_POST_ID;
+    const replay=hoursReplayEnabled(env) && replayId && batch.messages.some(({body})=>body?.type==='temporary-hours-reprocess' && body.postId===replayId);
+    const runMealQueue=async()=>{
       if (webhook) {
         console.log('Facebook webhook trigger batch', {messages: batch.messages.length});
         const [, imports] = await Promise.allSettled([refreshFeed(env), runImportPipeline(env)]);
@@ -1070,6 +1078,21 @@ export default {
       } else if (await hasDueAiRetry(env,batch.messages,new Date(Date.now()))) {
         await runImportPipeline(env);
       }
+    };
+    try {
+      const scanHours=hoursEnabled(env) && (webhook || hoursRetry);
+      if (scanHours || replay) {
+        const changes=batch.messages.flatMap(({body})=>body?.type==='facebook-feed-change' && Array.isArray(body.hoursChanges)?body.hoursChanges:[]);
+        // Hours failures must not prevent the existing complete-day scan.
+        const work=[runMealQueue()];
+        if (scanHours) work.push(runHoursPipeline(env,hoursDependencies,{changes,rechecksOnly:!webhook}));
+        if (replay) work.push(replayHoursPost(env,hoursDependencies,replayId));
+        const [mealResult,...hoursResults]=await Promise.allSettled(work);
+        if (mealResult.status==='rejected') throw mealResult.reason;
+        if (hoursResults.some(result=>result.status==='rejected')) throw new Error('Temporary hours queue processing failed');
+        return;
+      }
+      await runMealQueue();
     } catch (error) {
       console.error('Import pipeline fatal error (queue trigger)',{webhook});
       throw error;

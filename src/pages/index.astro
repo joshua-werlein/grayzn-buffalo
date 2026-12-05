@@ -8,6 +8,7 @@ import { readVisibleEvents } from '../lib/special-events';
 import {isSoupGroup} from '../lib/daily-soup.js';
 import { visibleGroups, readPublicSections } from '../lib/specials-store';
 import { withWingHomeLink } from '../lib/section-links.js';
+import { readHoursPresentation } from '../lib/temporary-hours.js';
 import { getMenu, getWeeklySpecialsForDateRange, getWelcomePhotos, thumbKey, type Item, type WelcomePhoto } from '../lib/db';
 import { calendarDatesFrom, calendarDayOfWeek, chicagoCalendarDate, formatWeeklyBoardDate } from '../lib/weekly-specials';
 
@@ -20,6 +21,7 @@ const weeklySpecials = upcomingDates.length
   : [];
 // Special events sit above the day cards; never inside them. At most three here.
 const eventNow = (Astro.locals as any).runtime?.now ?? new Date();
+const temporaryHours = await readHoursPresentation(env,eventNow);
 const homeEvents = (await readVisibleEvents(env, eventNow)).slice(0, 3);
 const { sectionsFor, wingOptions } = await readPublicSections(env, eventNow);
 const weeklyHomeDays = upcomingDates.flatMap(date => {
@@ -87,7 +89,7 @@ const welcomePhotoSlots = Array.from({ length: welcomeSlotCount }, (_, slotIndex
   tiles: cappedWelcomeTiles.filter((_, tileIndex) => tileIndex % welcomeSlotCount === slotIndex),
 }));
 ---
-<Base>
+<Base temporaryHours={temporaryHours}>
 <header class="hero" id="top">
   <h1 class="sr-only">Grayz'n Buffalo Bar &amp; Grill — Mondovi, Wisconsin</h1>
   <div class="hero-copy">
@@ -126,10 +128,10 @@ const welcomePhotoSlots = Array.from({ length: welcomeSlotCount }, (_, slotIndex
 <section class="home-weekly" aria-labelledby="home-weekly-title">
   <div class="home-weekly__card reveal">
     <p class="home-weekly__label"><span aria-hidden="true">★</span> THIS WEEK AT GRAYZ'N <span aria-hidden="true">★</span></p>
-    <EventSpecials events={homeEvents} now={eventNow} headingId="home-events-title"/>
+    <EventSpecials events={homeEvents} now={eventNow} headingId="home-events-title" temporaryHours={temporaryHours}/>
     {weeklyHomeDays.length > 0 ? (
       <><h2 id="home-weekly-title">Specials</h2><div class="home-weekly__days">{weeklyHomeDays.map(({ date, groups }) => {
-        return <article class:list={['home-weekly__day', { 'is-today': date === today }]}>{date === today && <span class="home-weekly__today">TODAY</span>}<h3><span class="home-weekly__date-long">{formatWeeklyBoardDate(date)}</span><span class="home-weekly__date-compact">{formatWeeklyBoardDate(date, true)}</span></h3><div class="home-weekly__groups"><div class="home-weekly__food">{groups.filter(group=>!isSoupGroup(group)).map(group => <SpecialGroup group={group} showTime={group.service !== 'all-day'} sections={sectionsFor(date)} wing={wingOptions} homeCard/>)}</div><DailySoup groups={groups}/></div></article>;
+        return <article class:list={['home-weekly__day', { 'is-today': date === today }]}>{date === today && <span class="home-weekly__today">TODAY</span>}<h3><span class="home-weekly__date-long">{formatWeeklyBoardDate(date)}</span><span class="home-weekly__date-compact">{formatWeeklyBoardDate(date, true)}</span></h3><div class="home-weekly__groups"><div class="home-weekly__food">{groups.filter(group=>!isSoupGroup(group)).map(group => <SpecialGroup group={group} showTime={group.service !== 'all-day'} sections={sectionsFor(date)} wing={wingOptions} temporaryAvailability={temporaryHours.food(date,group)} homeCard/>)}</div><DailySoup groups={groups} temporaryAvailability={temporaryHours.food(date)}/></div></article>;
       })}</div>{weeklyHomeDays.length <= 3 && <p class="home-weekly__more-soon">More specials coming soon.</p>}</>
     ) : <><h2 id="home-weekly-title">Upcoming Specials</h2><p class="home-weekly__fallback">No specials are posted right now. Check back soon.</p></>}
     <a class="home-weekly__cta" href="/specials">MORE DETAILS <span aria-hidden="true">→</span></a>

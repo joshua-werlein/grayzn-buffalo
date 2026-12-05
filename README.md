@@ -123,6 +123,7 @@ The Facebook Worker has its own deployment and automated tests in [`workers/fb-f
 
 - [Facebook specials automation](docs/facebook-specials-auto.md)
 - [Canonical source and staff-edit precedence](docs/facebook-specials-source-of-truth.md)
+- [Temporary hours evidence, recovery, and activation gates](docs/temporary-hours.md)
 - [Mexican Night automation](docs/MEXICAN_NIGHT_AUTOMATION.md)
 - [Menu recovery runbook](recovery/README.md)
 - [Post-launch checklist](POST_LAUNCH_CHECKLIST.md)

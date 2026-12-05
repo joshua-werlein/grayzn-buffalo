@@ -1,6 +1,8 @@
 // Meta Page webhook: authenticate, filter, and enqueue a complete-day refresh.
-// The payload is only a wake-up signal. It is never used as specials evidence;
-// the queue consumer runs the same full Graph scan and pipeline as the cron.
+// Specials always rescan Graph. Temporary hours may carry narrow signed
+// lifecycle metadata, never post text or attachments.
+import {hoursEnabled,hoursWebhookChanges} from './temporary-hours.js';
+
 export const WEBHOOK_PATH = '/api/facebook-webhook';
 // Meta batches up to 1000 updates; a Page feed batch is far smaller in practice.
 export const WEBHOOK_MAX_BYTES = 256 * 1024;
@@ -77,7 +79,7 @@ function relevantChanges(payload, pageId) {
   const pageEntries = entries.filter(entry => pageId && String(entry?.id) === String(pageId));
   const changes = pageEntries.flatMap(entry => Array.isArray(entry?.changes) ? entry.changes : []);
   const feed = changes.filter(change => change?.field === 'feed' && !ENGAGEMENT_ITEMS.has(change?.value?.item));
-  return {pageMatch: pageEntries.length > 0, feedChanges: feed.length};
+  return {pageMatch: pageEntries.length > 0, feedChanges: feed.length, pageEntries};
 }
 
 export async function handleFacebookWebhook(request, env) {
@@ -93,12 +95,15 @@ export async function handleFacebookWebhook(request, env) {
   try { payload = JSON.parse(new TextDecoder().decode(body)); }
   catch { log(request, {method: 'POST', result: 'rejected', reason: 'json'}); return reply('Bad request', 400); }
   const mode = triggerMode(env);
-  const {pageMatch, feedChanges} = payload?.object === 'page' ? relevantChanges(payload, env.FB_PAGE_ID) : {pageMatch: false, feedChanges: 0};
+  const {pageMatch, feedChanges, pageEntries} = payload?.object === 'page' ? relevantChanges(payload, env.FB_PAGE_ID) : {pageMatch: false, feedChanges: 0, pageEntries:[]};
   if (!feedChanges) { log(request, {method: 'POST', result: 'ignored', mode, pageMatch, feedChanges, queued: false}); return reply('OK'); }
   if (mode !== 'RUN') { log(request, {method: 'POST', result: 'accepted', mode, pageMatch, feedChanges, queued: false}); return reply('OK'); }
   try {
-    // No post content is queued: the consumer always rescans the complete current day.
-    await env.IMPORT_TRIGGER.send({type: 'facebook-feed-change', receivedAt: new Date(Date.now()).toISOString()},
+    // Only normalized metadata from the authenticated Page payload is queued.
+    const now=Date.now();
+    const changes=hoursEnabled(env)?hoursWebhookChanges(pageEntries,env.FB_PAGE_ID,now):[];
+    await env.IMPORT_TRIGGER.send({type: 'facebook-feed-change', receivedAt: new Date(now).toISOString(),
+      ...(changes.length?{hoursChanges:changes}:{})},
       {delaySeconds: WEBHOOK_DELAY_SECONDS});
   } catch (error) {
     // Non-2xx makes Meta redeliver; the cron remains the fallback either way.

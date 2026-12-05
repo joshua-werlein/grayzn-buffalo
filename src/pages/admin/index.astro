@@ -4,6 +4,8 @@ import Base from '../../layouts/Base.astro';
 import { isAuthed, login, logout, verifyTurnstile } from '../../lib/auth';
 import { getSetting, setSetting } from '../../lib/db';
 import { readFormData, rejectedBody } from '../../lib/request-body';
+import { hoursForStaff, staffHoursInput } from '../../lib/temporary-hours.js';
+import { saveStaffHours } from '../../../workers/fb-feed/temporary-hours-store.js';
 
 const env = runtimeEnv(Astro.locals);
 const sitekey = env.TURNSTILE_SITEKEY;
@@ -67,6 +69,17 @@ if (Astro.request.method === 'POST') {
       return Astro.redirect('/admin?settings=1&saved=ann-err', 303);
     }
 
+  } else if (action === 'save-temporary-hours' && authed && env.TEMPORARY_HOURS_MODE === 'ON') {
+    if (Astro.request.headers.get('origin') !== Astro.url.origin) return new Response('Forbidden',{status:403});
+    const now=Date.now();
+    const input=staffHoursInput(form,now);
+    if (!input) return Astro.redirect('/admin?settings=1&saved=hours-invalid#temporary-hours',303);
+    try {
+      const saved=await saveStaffHours(env.DB,input.notice,input.expected,now);
+      return Astro.redirect('/admin?settings=1&saved='+ (saved?'hours':'hours-conflict')+'#temporary-hours',303);
+    } catch {
+      return Astro.redirect('/admin?settings=1&saved=hours-error#temporary-hours',303);
+    }
   } else if (action === 'save-delivery-status' && authed) {
     try {
       const deliveryDisplay = String(form.get('delivery_display') ?? 'auto');
@@ -90,6 +103,10 @@ const SETTINGS_MESSAGES: Record<string, string> = {
   'del-u':   'Delivery marked unavailable.',
   'del-h':   'Delivery announcement hidden.',
   'del-err': 'Database not connected — see README.',
+  'hours': 'Temporary hours saved.',
+  'hours-invalid': 'Check the date and the times required for this change.',
+  'hours-conflict': 'Temporary hours changed since you opened the form. Review the current schedule and try again.',
+  'hours-error': 'Temporary hours could not be saved.',
 };
 const savedCode = Astro.url.searchParams.get('saved');
 if (savedCode) notice = SETTINGS_MESSAGES[savedCode] ?? '';
@@ -98,6 +115,7 @@ const announcements = authed
   ? await Promise.all(['announcement_1', 'announcement_2', 'announcement_3'].map((key) => getSetting(env, key, '')))
   : ['', '', ''];
 const deliveryDisplay = authed ? await getSetting(env, 'delivery_display', 'auto') : 'auto';
+const staffHours=authed?await hoursForStaff(env,Date.now()):null;
 ---
 <Base title={authed ? "Admin Settings — Grayz'n Buffalo" : "Staff Sign In — Grayz'n Buffalo"}>
 <section class="settings-page">
@@ -140,6 +158,42 @@ const deliveryDisplay = authed ? await getSetting(env, 'delivery_display', 'auto
         </select>
         <button class="btn btn-primary" type="submit">Save delivery status</button>
       </form>
+
+      {staffHours && <section class="delivery-form" id="temporary-hours">
+        <h3 class="delivery-title">Temporary hours</h3>
+        <p class="hint">Corrections apply to one date and service. Newer verified Facebook information can replace them.</p>
+        {[...staffHours.revisions,null].map((row: {service_date:string;scope:string;revision:number}|null,index: number) => (
+          <details open={!row}>
+            <summary>{row? row.service_date+' · '+row.scope : 'Add a dated correction'}</summary>
+            <form method="post">
+              <input type="hidden" name="action" value="save-temporary-hours" />
+              <input type="hidden" name="hours_revision" value={row?.revision ?? 0} />
+              {row ? <>
+                <input type="hidden" name="hours_date" value={row.service_date} />
+                <input type="hidden" name="hours_scope" value={row.scope} />
+              </> : <>
+                <label for={`hours-date-${index}`}>Affected date</label>
+                <input id={`hours-date-${index}`} name="hours_date" type="date" required />
+                <label for={`hours-scope-${index}`}>Affected service</label>
+                <select id={`hours-scope-${index}`} name="hours_scope" required>
+                  <option value="kitchen">Kitchen</option><option value="bar">Bar</option><option value="business">Whole business</option>
+                </select>
+              </>}
+              <label for={`hours-action-${index}`}>Change</label>
+              <select id={`hours-action-${index}`} name="hours_action">
+                <option value="early-close">Close early</option><option value="late-open">Open late</option>
+                <option value="closed">Closed for the day</option><option value="schedule">Different opening and closing times</option>
+                <option value="cancel">Cancel temporary hours</option>
+              </select>
+              <label for={`hours-open-${index}`}>Opening time, if applicable</label>
+              <input id={`hours-open-${index}`} type="time" name="hours_open" />
+              <label for={`hours-close-${index}`}>Closing time, if applicable</label>
+              <input id={`hours-close-${index}`} type="time" name="hours_close" />
+              <button class="btn btn-primary" type="submit">Save correction</button>
+            </form>
+          </details>
+        ))}
+      </section>}
 
       <form method="post" action="/admin" class="signout-form">
         <input type="hidden" name="action" value="logout" />

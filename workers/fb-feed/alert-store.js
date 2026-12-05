@@ -16,6 +16,7 @@ export const ALERT_CODES = Object.freeze({
   mexican_night_failed: 'A Mexican Night Facebook post could not be fully published.',
   mexican_night_incomplete: 'Mexican Night was published, but some recurring entries were not confirmed by today’s poster.',
   special_event_held: 'A Facebook special event post was recognized but held for staff review.',
+  temporary_hours_recovery: 'Facebook verification could not be restored for a temporary hours notice that may affect customers.',
 });
 
 function timestamp(value) {

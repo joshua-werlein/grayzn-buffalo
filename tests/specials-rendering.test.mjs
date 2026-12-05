@@ -16,6 +16,38 @@ const homePage=(await builtRoute('index')).default;
 const adminPage=(await builtRoute('admin/specials')).default;
 const container=await AstroContainer.create();
 
+test('December 7 kitchen notice renders on both boards without changing specials or delivery rows',async t=>{
+  const beforeClose=new Date('2026-12-07T17:00:00Z');
+  t.mock.timers.enable({apis:['Date'],now:beforeClose});
+  const f=fixture(t);
+  const migration=readFileSync('migrations/0031_temporary_hours.sql','utf8');
+  f.execute({statements:migration.split(';').filter(sql=>sql.trim()).map(sql=>({sql,args:[]}))});
+  f.sql(readFileSync('migrations/0022_delivery_automation.sql','utf8'));
+  f.env.TEMPORARY_HOURS_MODE='ON';
+  const week=s.newWeekFromDefaults(await s.readCollection(f.env,'defaults'));
+  for (const group of week.groups.filter(g=>g.day_of_week===1 && ['lunch','all-day','nightly'].includes(g.service))) {
+    group.slots[0].content='December 7 '+group.service+' fixture';
+  }
+  await s.saveCollection(f.env,week,{start:'2026-12-07',end:'2026-12-13'});
+  f.sql("INSERT INTO delivery_automation(id,day,active,expires_at,observed_at,source_ids) VALUES(1,'2026-12-07',1,'2026-12-07T19:30:00.000Z','2026-12-07T16:30:00.000Z','[]')");
+  const times={expiry:Date.parse('2026-12-08T08:00:00Z'),close:Date.parse('2026-12-07T22:00:00Z'),posted:Date.parse('2026-12-03T23:18:50Z')};
+  f.sql("INSERT INTO temporary_hours(id,kind,state,service_date,scope,action,closes_ms,expires_ms,evidence_ms,updated_ms) VALUES('fixture','notice','active','2026-12-07','kitchen','early-close',?,?,?,?)",times.close,times.expiry,times.posted,times.posted);
+  const snapshot=()=>[f.sql('SELECT * FROM special_slots ORDER BY group_id,position'),f.sql('SELECT * FROM delivery_automation')];
+  const before=snapshot();
+  for (const [component,path] of [[homePage,'/'],[publicPage,'/specials']]) {
+    const render=now=>container.renderToString(component,{request:new Request('http://localhost'+path),locals:{runtime:{env:f.env,now}}});
+    const html=await render(beforeClose);
+    assert.equal(html.split('Kitchen closes at 4 PM').length,2,path);
+    assert.match(html,/Available until 4 PM/);
+    assert.match(html,/Unavailable due to temporary hours/);
+    assert.match(html,/December 7 lunch fixture/i);
+    assert.match(html,/Delivery M–F 11 AM–1:30 PM/);
+    assert.doesNotMatch(html,/Bar closes|Grayz’n Buffalo closed/);
+    assert.doesNotMatch(await render(new Date(times.expiry)),/Kitchen closes at 4 PM/);
+  }
+  assert.deepEqual(snapshot(),before);
+});
+
 test('both public boards show one holiday closure per service without service hours',async t=>{
   t.mock.timers.enable({apis:['Date'],now:new Date('2026-11-23T16:00:00Z')});
   const f=fixture(t);

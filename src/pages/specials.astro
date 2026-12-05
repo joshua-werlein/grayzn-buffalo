@@ -9,16 +9,17 @@ import {isSoupGroup} from '../lib/daily-soup.js';
 import MexicanNightMenu from '../components/MexicanNightMenu.astro';
 import WingWednesdayMenu from '../components/WingWednesdayMenu.astro';
 import { getSetting } from '../lib/db';
-import { readAutomaticDelivery, resolveDeliveryDisplay } from '../lib/delivery.js';
+import { DELIVERY_HOURS, readAutomaticDelivery, resolveDeliveryDisplay } from '../lib/delivery.js';
+import { readHoursPresentation } from '../lib/temporary-hours.js';
 import { getWeeklySpecialsForDateRange, readPublicSections, visibleGroups, DAY_NAMES } from '../lib/specials-store';
 import { chicagoCalendarDate, formatWeeklyDateRange } from '../lib/weekly-specials';
 const env = runtimeEnv(Astro.locals);
 const today=chicagoCalendarDate();
 const eventNow=(Astro.locals as any).runtime?.now ?? new Date();
-const [weeklySpecials,deliveryDisplaySetting,automaticDelivery,publicSections]=await Promise.all([getWeeklySpecialsForDateRange(env,today,'9999-12-31'),getSetting(env,'delivery_display','auto'),readAutomaticDelivery(env),readPublicSections(env,eventNow)]);
+const [weeklySpecials,deliveryDisplaySetting,automaticDelivery,publicSections,temporaryHours]=await Promise.all([getWeeklySpecialsForDateRange(env,today,'9999-12-31'),getSetting(env,'delivery_display','auto'),readAutomaticDelivery(env),readPublicSections(env,eventNow),readHoursPresentation(env,eventNow)]);
 const {wing,mexicanGroups,wingGroups,mexicanVisible:mexicanNightVisible,wingVisible,sectionsFor,wingOptions}=publicSections;
 // Same resolution as the site banner: manual choices win; Automatic expires at 1:30 PM.
-const deliveryDisplay=resolveDeliveryDisplay(deliveryDisplaySetting,automaticDelivery);
+const {status:deliveryDisplay,hours:deliveryHours}=temporaryHours.delivery(resolveDeliveryDisplay(deliveryDisplaySetting,automaticDelivery));
 const weekDateFor=(start:string,dow:number) => {const date=new Date(`${start}T12:00:00Z`); date.setUTCDate(date.getUTCDate()+((dow-date.getUTCDay()+7)%7)); return date.toISOString().slice(0,10);};
 const weeks=weeklySpecials.flatMap(week=>{
   const days=[0,1,2,3,4,5,6].map(day=>({day,date:weekDateFor(week.week_start_date,day),groups:visibleGroups(week.collection.groups,day)}))
@@ -36,7 +37,7 @@ const recurring=[{name:'Lunch Specials',when:'11 AM – 1:30 PM'},{name:'Nightly
 const cardDate = (dateStr: string) => new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',timeZone:'UTC'}).format(new Date(`${dateStr}T12:00:00Z`));
 const PC = ['denim','brick','saddle'] as const;
 ---
-<Base title="Specials — Grayz'n Buffalo Bar & Grill, Mondovi WI" description="This week's and upcoming specials at Grayz'n Buffalo Bar & Grill in Mondovi, WI.">
+<Base title="Specials — Grayz'n Buffalo Bar & Grill, Mondovi WI" description="This week's and upcoming specials at Grayz'n Buffalo Bar & Grill in Mondovi, WI." temporaryHours={temporaryHours}>
 <section class="specials-page">
   <div class="specials-sheet">
     <svg class="corner-flourish corner-flourish--top-left" viewBox="0 0 72 72" aria-hidden="true">
@@ -62,7 +63,7 @@ const PC = ['denim','brick','saddle'] as const;
       <span class="vintage-rule" aria-hidden="true"/>
     </div>
 
-    <EventSpecials events={events} now={eventNow} headingId="specials-events-title"/>
+    <EventSpecials events={events} now={eventNow} headingId="specials-events-title" temporaryHours={temporaryHours}/>
 
     {weeks.length ? weeks.map((week,wi)=>{
       const range=formatWeeklyDateRange(week.week_start_date,week.week_end_date);
@@ -88,9 +89,9 @@ const PC = ['denim','brick','saddle'] as const;
               </div>
               <div class="today-body">
                 <div class="today-food">
-                {todayCard.groups.filter(group=>!isSoupGroup(group)).map(group=><SpecialGroup group={group} sections={sectionsFor(todayCard.date)} wing={wingOptions}/>)}
+                {todayCard.groups.filter(group=>!isSoupGroup(group)).map(group=><SpecialGroup group={group} sections={sectionsFor(todayCard.date)} wing={wingOptions} temporaryAvailability={temporaryHours.food(todayCard.date,group)}/>)}
                 </div>
-                <DailySoup groups={todayCard.groups}/>
+                <DailySoup groups={todayCard.groups} temporaryAvailability={temporaryHours.food(todayCard.date)}/>
               </div>
             </article>
           )}
@@ -106,9 +107,9 @@ const PC = ['denim','brick','saddle'] as const;
                     </div>
                     <div class="card-body">
                       <div class="card-food">
-                      {groups.filter(group=>!isSoupGroup(group)).map(group=><SpecialGroup group={group} sections={sectionsFor(date)} wing={wingOptions}/>)}
+                      {groups.filter(group=>!isSoupGroup(group)).map(group=><SpecialGroup group={group} sections={sectionsFor(date)} wing={wingOptions} temporaryAvailability={temporaryHours.food(date,group)}/>)}
                       </div>
-                      <DailySoup groups={groups}/>
+                      <DailySoup groups={groups} temporaryAvailability={temporaryHours.food(date)}/>
                     </div>
                   </article>
                 </li>
@@ -162,7 +163,7 @@ const PC = ['denim','brick','saddle'] as const;
       </ul>
     </section>
 
-    {deliveryDisplay!=='hidden' && <div class:list={['delivery-block',{paused:deliveryDisplay==='unavailable'}]}>{deliveryDisplay==='unavailable' ? <p><strong>Delivery is unavailable at this time</strong> — call us for details.</p> : <p><strong>Delivery</strong> — Monday–Friday, 11 AM – 1:30 PM, within Mondovi city limits.</p>}</div>}
+    {deliveryDisplay!=='hidden' && <div class:list={['delivery-block',{paused:deliveryDisplay==='unavailable'}]}>{deliveryDisplay==='unavailable' ? <p><strong>Delivery is unavailable at this time</strong> — call us for details.</p> : deliveryHours===DELIVERY_HOURS ? <p><strong>Delivery</strong> — Monday–Friday, 11 AM – 1:30 PM, within Mondovi city limits.</p> : <p><strong>{deliveryHours}</strong>, within Mondovi city limits.</p>}</div>}
     <div class="specials-cta"><a class="btn btn-primary" href="tel:+17159264431">Call (715) 926-4431</a><a class="btn btn-ghost" href="https://www.facebook.com/grayznbuffalo/" target="_blank" rel="noopener">See it on Facebook</a></div>
 
   </div>

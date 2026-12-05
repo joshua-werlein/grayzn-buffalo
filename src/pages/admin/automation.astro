@@ -11,11 +11,13 @@ import ImportOffers from '../../components/ImportOffers.astro';
 import WingWednesdayReview from '../../components/WingWednesdayReview.astro';
 import EventCreateForm from '../../components/EventCreateForm.astro';
 import { eventDisplaySupported } from '../../lib/special-events';
+import { hoursForStaff } from '../../lib/temporary-hours.js';
 const env = runtimeEnv(Astro.locals);
 if (!(await isAuthed(Astro.cookies, env))) return Astro.redirect('/admin');
 Astro.response.headers.set('Cache-Control','no-store');
 if (Astro.request.method !== 'GET' && Astro.request.method !== 'HEAD') return new Response('Method not allowed',{status:405,headers:{Allow:'GET, HEAD','Cache-Control':'no-store'}});
 const now = (Astro.locals as any).runtime?.now ?? new Date();
+const staffHours=await hoursForStaff(env,now.getTime());
 let date = chicagoCalendarDate(now), invalid = false, unavailable = false, review: Awaited<ReturnType<typeof readAutomationReview>> | null = null;
 try { date = reviewDate(Astro.url.searchParams.get('date'),now); } catch { invalid=true; Astro.response.status=400; }
 if (!invalid) try { review = await readAutomationReview(env,date,now); } catch { unavailable=true; Astro.response.status=503; }
@@ -47,6 +49,12 @@ const eventDisplay=review && today ? await eventDisplaySupported(env) : false;
     <h2>Automation Review</h2>
     <p>Facebook posts that automation put on the website.</p>
   </div>
+  {staffHours && <section class="review-panel">
+    <h3>Temporary hours</h3>
+    <a href="/admin?settings=1#temporary-hours">Make a dated correction</a>
+    {staffHours.issues.length>0 && <ul>{staffHours.issues.map((issue: {post_id:string;state:string}) =>
+      <li>{issue.post_id} · {issue.state==='held'?'Hours evidence needs review':'Source verification remains unavailable'}</li>)}</ul>}
+  </section>}
 
   <div class="review-panel how-to">
     <h3>What to do</h3>
