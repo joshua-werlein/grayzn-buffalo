@@ -42,7 +42,12 @@ async function extract(env,input,cached,reread,now) {
   try {
     const response=await env.AI.run(HOURS_MODEL,hoursRequest(input.dataUrl,reread));
     reading=decodeHoursReading(response);
-  } catch { /* The durable reservation remains charged. */ }
+    if (!reading) console.warn('Temporary hours inference returned invalid evidence', {reread});
+  } catch (error) {
+    // Keep diagnostics bounded. Provider errors may echo the input image.
+    const code=Number.isSafeInteger(error?.code)?error.code:null;
+    console.warn('Temporary hours inference failed', {reread,code});
+  }
   return await finishHoursRead(env.DB,input.hash,token,reread,reading,Date.now()) ? reading : null;
 }
 

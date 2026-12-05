@@ -93,6 +93,9 @@ test('finite operating evidence, corrections, exact dates and deterministic conf
   const conflict=mergeHoursEvidence(['We are closed all day Monday December 7.'],{operating_hours:[exact],uncertainties:[]},publish);
   assert.equal(conflict.uncertain,true);
   assert.equal(decodeHoursReading({response:'{"operating_hours":[],"uncertainties":[]}' }).operating_hours.length,0);
+  assert.deepEqual(decodeHoursReading({response:{operating_hours:[exact],uncertainties:[]}})?.operating_hours,[exact]);
+  assert.equal(decodeHoursReading({response:'```json\n{"operating_hours":[],"uncertainties":[]}\n```'})?.uncertainties.length,0);
+  assert.equal(decodeHoursReading({response:{operating_hours:[exact],uncertainties:[],extra:true}}),null);
   assert.equal(decodeHoursReading({response:'{"operating_hours":[4],"uncertainties":[]}' }),null);
 });
 

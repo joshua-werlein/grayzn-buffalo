@@ -2,7 +2,7 @@ import {resolveEventDate} from './events.js';
 import {dateOffset, hoursDate, hoursExpiry, hoursInstant, validHoursDate} from '../../src/lib/temporary-hours-time.js';
 
 export const HOURS_MODEL = '@cf/google/gemma-4-26b-a4b-it';
-const instructions = 'Quote only statements printed on the image that temporarily change when the entire venue, kitchen, or bar opens or closes, or correct or cancel a previous change. Read every area, including footers and small text. Include governing printed dates, date ranges, weekday, exact times and scope. Keep the text verbatim. Delivery, a bare event time, specials service hours, regular schedules, and holiday greetings are not changes. Include uncertainty if schedule evidence is unreadable. If there is no evidence return an empty list.';
+const instructions = 'Quote only statements printed on the image that temporarily change when the entire venue, kitchen, or bar opens or closes, or correct or cancel a previous change. Read every area, including footers and small text. Include governing printed dates, date ranges, weekday, exact times, scope, and the stated reason when present. Keep the text verbatim. Delivery, a bare event time, specials service hours, regular schedules, and holiday greetings are not changes. Include uncertainty if schedule evidence is unreadable. If there is no evidence return an empty list.';
 export function hoursRequest(image, reread) {
   return {
     messages: [
@@ -23,10 +23,12 @@ export function hoursRequest(image, reread) {
 
 export function decodeHoursReading(response) {
   try {
-    const value = JSON.parse(response?.choices?.[0]?.message?.content ?? response?.response);
+    const raw = response?.choices?.[0]?.message?.content ?? response?.response;
+    const fenced = typeof raw==='string' && /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(raw.trim());
+    const value = typeof raw==='string' ? JSON.parse(fenced ? fenced[1] : raw) : raw;
     const valid = (items, count, length) => Array.isArray(items) && items.length <= count
       && items.every(v => typeof v === 'string' && v.trim().length > 0 && v.length <= length);
-    return valid(value.operating_hours,8,600) && valid(value.uncertainties,4,160) ? value : null;
+    return value && Object.keys(value).length===2 && valid(value.operating_hours,8,600) && valid(value.uncertainties,4,160) ? value : null;
   } catch { return null; }
 }
 
