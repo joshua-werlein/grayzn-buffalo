@@ -216,6 +216,31 @@ test('all staff pages and photo API responses are no-store, including errors', a
   }
 });
 
+test('unused runtime image endpoint is refused before it can load local or remote images', async () => {
+  for (const path of ['/_image', '/_image/', '/_image?href=%2Fbuffalo.webp&w=100&f=webp',
+    '/_image?href=https%3A%2F%2Fexample.com%2Fa.png', '/_image?href=data%3Aimage%2Fsvg%2Bxml%2C%3Csvg%3E']) {
+    for (const method of ['GET', 'HEAD']) {
+      const url = new URL(origin + path);
+      let reached = false;
+      const response = await onRequest({ url, request: new Request(url, { method }) }, async () => {
+        reached = true;
+        return new Response('image', { headers: { 'Content-Type': 'image/png' } });
+      });
+      assert.equal(reached, false, path);
+      assert.equal(response.status, 404);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+      assert.ok(response.headers.get('content-security-policy-report-only'));
+    }
+  }
+  // Similar public paths still reach their routes.
+  for (const path of ['/_images/x.png', '/menu', '/_astro/app.css']) {
+    const response = await onRequest({ url: new URL(origin + path), request: new Request(origin + path) },
+      async () => new Response('ok', { headers: { 'Content-Type': 'text/css' } }));
+    assert.equal(response.status, 200, path);
+  }
+});
+
 test('Astro origin protection rejects cross-origin or missing-origin staff form submissions', async () => {
   const protect = createOriginCheckMiddleware();
   for (const path of ['/admin', '/admin/menu', '/admin/specials', '/api/menu-photo', '/api/welcome-photo']) {

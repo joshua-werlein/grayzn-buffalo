@@ -126,11 +126,13 @@ try { adminEvents=await readAdminEvents(env,eventNow()); }
 catch { eventsUnavailable='Special events are unavailable right now. Reload the page to try again.'; }
 const eventsOpen=!!(eventError || eventNotice || createError);
 const blankEvent: EventInput={title:'',event_date:'',hours:'all-day',time_text:'',start_time:null,end_time:null,display_from:null,offers:[],details:''};
+// Newest two years only; an older week still opens directly by its URL.
+const SAVED_WEEKS_LIMIT = 104;
 const savedWeeks: any[] = [];
 try {
-  const weeksResult = await env.DB.prepare('SELECT ws.id,ws.week_start_date,ws.week_end_date,sc.revision FROM weekly_specials ws JOIN special_collections sc ON sc.weekly_special_id=ws.id ORDER BY ws.week_start_date DESC').all();
+  const weeksResult = await env.DB.prepare('SELECT ws.id,ws.week_start_date,ws.week_end_date,sc.revision FROM weekly_specials ws JOIN special_collections sc ON sc.weekly_special_id=ws.id ORDER BY ws.week_start_date DESC LIMIT ?1').bind(SAVED_WEEKS_LIMIT).all();
   savedWeeks.push(...(weeksResult.results ?? []));
-} catch { try { savedWeeks.push(...((await env.DB.prepare('SELECT id,week_start_date,week_end_date FROM weekly_specials ORDER BY week_start_date DESC').all()).results ?? [])); } catch {} }
+} catch { try { savedWeeks.push(...((await env.DB.prepare('SELECT id,week_start_date,week_end_date FROM weekly_specials ORDER BY week_start_date DESC LIMIT ?1').bind(SAVED_WEEKS_LIMIT).all()).results ?? [])); } catch {} }
 const DAYS=DAY_NUMBERS.map(day=>DAY_NAMES[day]);
 const savedWeeksExpanded=savedWeeks.findIndex(week=>String(week.id)===editingId)>=4;
 if (mexican && !mexican.groups.length) mexican.groups=[blankGroup(-1)];

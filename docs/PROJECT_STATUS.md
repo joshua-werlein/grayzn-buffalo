@@ -1,5 +1,9 @@
 # Grayz'n Buffalo project status
 
+## December 6 security remediation · awaiting owner review
+
+Astro 7.4.14, Vite 8.4.1, patched undici and ws, refused `/_image` endpoint, and bounded staff food-photo and saved-week pickers. Implemented and tested locally, uncommitted on `main` at `82267de`, not released. Checkpoint, evidence, release and rollback: [security-remediation-2026-12-06.md](security-remediation-2026-12-06.md).
+
 ## November 30 specials reconciliation and alert release
 
 The reviewed implementation deployed with the owner's explicit authorization, Facebook Worker first and matching admin/site release second. The released source is `14b474a886b83af41f38d751ddb2efc5f10524b1` (implementation `263c1d82db49ffa420da0fb92675e5ac0c9d9299` plus test/report line-ending cleanup). [Production closeout](facebook-specials-nov30-deployment.md) · [Implementation and regression report](facebook-specials-nov30-fix.md) · [Successful site workflow](https://github.com/joshua-werlein/grayzn-buffalo/actions/runs/46554297666)

@@ -101,6 +101,67 @@ test('combined admin preserves navigation, authenticated legacy redirect, existi
   assert.match(welcomeOnly, /Existing caption/);
 });
 
+test('featured menu photo picker reads bounded keyset pages and keeps the current association selectable', async () => {
+  const id = n => `01910000-1234-4010-8012-${String(n).padStart(12, '0')}`;
+  const stamp = n => `2026-12-01 10:${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
+  const rows = Array.from({ length: 120 }, (_, i) => ({ id: id(i + 1), description: `Food ${i + 1}`, updated_at: stamp(120 - i) }));
+  const current = { id: id(999), description: 'Older featured wings', updated_at: '2025-01-01 00:00:00' };
+  const calls = [];
+  const prepare = sql => {
+    const statement = {
+      args: [],
+      bind(...args) { statement.args = args; return statement; },
+      async first() {
+        calls.push({ sql, args: statement.args });
+        if (sql.includes('FROM review_menu_photos')) return { photo_id: current.id, revision: id(500) };
+        if (sql.includes('WHERE id = ?')) return statement.args[0] === current.id ? current : null;
+        return null;
+      },
+      async all() {
+        calls.push({ sql, args: statement.args });
+        if (sql.includes('FROM items i')) return { results: [{ id: 17, name: 'Test burger', category: 'Burgers' }] };
+        if (!sql.includes("status = 'approved' AND category = 'food'")) return { results: [] };
+        const limit = statement.args.at(-1);
+        const [date, before] = statement.args.length === 3 ? statement.args : [];
+        const page = rows.filter(row => !date || row.updated_at < date || (row.updated_at === date && row.id < before));
+        return { results: page.slice(0, limit) };
+      },
+    };
+    return statement;
+  };
+  const env = { ...envWithPhotos(), DB: { prepare, withSession: () => ({ prepare }) } };
+  const foodQueries = () => calls.filter(call => call.sql.includes("status = 'approved' AND category = 'food'") && call.sql.includes('LIMIT'));
+
+  const first = await (await render(manage, '/admin/reviews?item=17', env)).text();
+  const [query] = foodQueries();
+  assert.match(query.sql, /SELECT id, description, updated_at FROM review_photos/);
+  assert.match(query.sql, /ORDER BY updated_at DESC, id DESC LIMIT \?/);
+  assert.deepEqual(query.args, [51]);
+  assert.equal((first.match(/<option value="01910000-/g) ?? []).length, 51, 'page of 50 plus current association');
+  assert.match(first, /Older featured wings/);
+  assert.doesNotMatch(first, />Food 51 ·/);
+  const next = first.match(/href="([^"]*photos_before=[^"]*)"[^>]*>Older photos/);
+  assert.ok(next, 'older page link');
+  assert.doesNotMatch(first, /Newest photos/);
+
+  calls.length = 0;
+  const second = await (await render(manage, next[1].replaceAll('&amp;', '&'), env)).text();
+  assert.deepEqual(foodQueries()[0].args, [rows[49].updated_at, rows[49].id, 51]);
+  assert.match(second, />Food 51 ·/);
+  assert.doesNotMatch(second, />Food 50 ·/);
+  assert.match(second, /Newest photos/);
+
+  for (const bad of ['x~y', `${stamp(1)}~not-an-id`, `${stamp(1)}~${id(1)}~extra`, `2026-12-01T10:00:00Z~${id(1)}`]) {
+    calls.length = 0;
+    await render(manage, `/admin/reviews?item=17&photos_before=${encodeURIComponent(bad)}`, env);
+    assert.deepEqual(foodQueries()[0].args, [51], bad);
+  }
+
+  calls.length = 0;
+  await render(manage, '/admin/reviews', env);
+  assert.deepEqual(foodQueries()[0].args, [1], 'existence check reads one row without a selected item');
+});
+
 test('staff gallery fragment has private headers and the mobile control is absent from login', async () => {
   const env = envWithPhotos();
   assert.equal((await render(galleryFragment, '/admin/review-gallery', env, false)).status, 404);

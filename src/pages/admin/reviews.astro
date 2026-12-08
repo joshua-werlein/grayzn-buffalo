@@ -4,7 +4,7 @@ import WelcomePhotosEditor from '../../components/WelcomePhotosEditor.astro';
 import { getWelcomePhotos } from '../../lib/db';
 import { isAuthed } from '../../lib/auth';
 import {
-  REVIEW_CATEGORIES, REVIEW_DESCRIPTION_LIMIT, REVIEW_DISPLAY_NAME_LIMIT, reviewCsrf, reviewImageUrl,
+  REVIEW_CATEGORIES, REVIEW_DESCRIPTION_LIMIT, REVIEW_DISPLAY_NAME_LIMIT, REVIEW_ID, reviewCsrf, reviewImageUrl,
   reviewPreviewEnabled, type ReviewCategory,
 } from '../../lib/review-preview';
 import { runtimeEnv } from '../../lib/runtime-env';
@@ -31,7 +31,14 @@ const requestedItem = Number(Astro.url.searchParams.get('item'));
 const csrf = reviewReady ? await reviewCsrf(Astro.cookies, env, 'moderate') : '';
 let photos: Photo[] = [];
 let items: MenuItem[] = [];
-let food: Pick<Photo, 'id' | 'description'>[] = [];
+type FoodPhoto = Pick<Photo, 'id' | 'description'> & { updated_at: string };
+// Staff choose from at most this many approved Food photos per page.
+const FOOD_PAGE_SIZE = 50;
+const [beforeDate, beforeId, beforeExtra] = (Astro.url.searchParams.get('photos_before') ?? '').split('~', 3);
+const foodBefore = beforeExtra === undefined && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(beforeDate ?? '')
+  && REVIEW_ID.test(beforeId ?? '') ? [beforeDate, beforeId] : null;
+let food: FoodPhoto[] = [];
+let foodNext: string | null = null;
 let assignment: Assignment | null = null;
 let selected: MenuItem | undefined;
 if (reviewReady) {
@@ -49,15 +56,29 @@ if (reviewReady) {
     ).all();
     items = menu.results;
     selected = items.find(item => item.id === requestedItem);
+    // Bounded keyset page over review_photos_category_gallery. Without an item
+    // only existence matters, so a single row is read.
+    const limit = selected ? FOOD_PAGE_SIZE + 1 : 1;
     const result = await db.prepare(
-      `SELECT id, description FROM review_photos WHERE status = 'approved' AND category = 'food'
-       ORDER BY description, id ${selected ? '' : 'LIMIT 1'}`,
-    ).all();
-    food = result.results;
+      `SELECT id, description, updated_at FROM review_photos WHERE status = 'approved' AND category = 'food'
+       ${selected && foodBefore ? 'AND (updated_at, id) < (?, ?)' : ''}
+       ORDER BY updated_at DESC, id DESC LIMIT ?`,
+    ).bind(...(selected && foodBefore ? foodBefore : []), limit).all();
+    const foodRows: FoodPhoto[] = result.results;
+    food = foodRows.slice(0, FOOD_PAGE_SIZE);
+    const lastFood = food.at(-1);
+    if (selected && foodRows.length > FOOD_PAGE_SIZE && lastFood) foodNext = `${lastFood.updated_at}~${lastFood.id}`;
     if (selected) {
       assignment = await db.prepare(
         'SELECT photo_id, revision FROM review_menu_photos WHERE item_id = ?',
       ).bind(selected.id).first();
+      // Keep the current association selectable when it falls outside this page.
+      if (assignment && !food.some(photo => photo.id === assignment?.photo_id)) {
+        const current = await db.prepare(
+          `SELECT id, description, updated_at FROM review_photos WHERE id = ? AND status = 'approved' AND category = 'food'`,
+        ).bind(assignment.photo_id).first();
+        if (current) food = [current as FoodPhoto, ...food];
+      }
     }
   } catch {
     reviewReady = false;
@@ -80,6 +101,8 @@ const feedbacks: Record<string, string> = {
 };
 const result = Astro.url.searchParams.get('result') ?? '';
 const feedback = Object.hasOwn(feedbacks, result) ? feedbacks[result] : '';
+const foodLink = (cursor?: string) =>
+  `/admin/reviews?item=${selected?.id ?? ''}${cursor ? `&photos_before=${encodeURIComponent(cursor)}` : ''}#menu-assignment`;
 const statusLink = (key: string, number = 1) => `/admin/reviews?status=${key}${number > 1 ? `&page=${number}` : ''}#moderation`;
 ---
 
@@ -204,6 +227,12 @@ const statusLink = (key: string, number = 1) => `/admin/reviews?status=${key}${n
               <button class="btn btn-primary" name="action" value="feature">Set featured photo</button>
             </form>
           ) : null}
+          {(foodBefore || foodNext) && (
+            <nav class="review-admin-links" aria-label="Approved Food photo pages">
+              {foodBefore && <a href={foodLink()}>Newest photos</a>}
+              {foodNext && <a href={foodLink(foodNext)}>Older photos</a>}
+            </nav>
+          )}
           {assignment && (
             <form method="post" action="/admin/review-action">
               <input type="hidden" name="csrf" value={csrf} />

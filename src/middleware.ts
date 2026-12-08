@@ -26,9 +26,15 @@ export const onRequest = defineMiddleware(async (context, next) => {
   const type = request?.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
   const missingOrigin = request && !['GET', 'HEAD', 'OPTIONS'].includes(request.method)
     && !request.headers.has('origin') && (!type || formTypes.includes(type));
+  // Astro always injects the runtime /_image endpoint for server output and the
+  // Cloudflare adapter's `compile` mode cannot opt out. The site renders no
+  // astro:assets images, so refuse the route before it can fetch or proxy.
+  const imageEndpoint = /^\/_image\/?$/.test(context.url.pathname);
   const response = missingOrigin
     ? new Response('Cross-site form submissions are forbidden', { status: 403 })
-    : await next();
+    : imageEndpoint
+      ? new Response('Not found', { status: 404, headers: { 'Cache-Control': 'no-store', 'Content-Type': 'text/plain; charset=utf-8' } })
+      : await next();
   const headers = new Headers(response.headers);
   const pathname = context.url.pathname;
   const isProductionHost = ['grayznbuffalo.com', 'www.grayznbuffalo.com'].includes(context.url.hostname);
