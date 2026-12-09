@@ -606,6 +606,12 @@ const weeklyEvidence = raw => applySharedWeeklyLunchPrice({...validateWeeklyLunc
 export function weeklyLunchAlertTargets(env, sources, today) {
   const days=new Set(),starts=new Set();
   if(env.SPECIALS_EVIDENCE_VERSION==='2') for(const s of sources) {
+    // December 7: a rejected weekly reading has no destination, but its alert
+    // must see staff corrections in the week containing today (one week only).
+    if(s.processing_status==='failed' && s.validation_result==='rejected' && ['pending','accepted'].includes(s.review_status)) {
+      try { if(JSON.parse(s.extracted_json ?? 'null')?.type==='weekly-lunch') days.add(today); } catch { /* Not a weekly reading. */ }
+      continue;
+    }
     if(s.processing_status!=='staged' || s.validation_result!=='ok' || s.image_r2_key==null
       || !['pending','accepted'].includes(s.review_status) || !s.candidate_json?.startsWith('{"type":"weekly-lunch"')
       || !Number.isFinite(Date.parse(s.fb_created_time))) continue;

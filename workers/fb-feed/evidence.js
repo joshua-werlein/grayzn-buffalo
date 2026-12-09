@@ -75,6 +75,18 @@ function compactWindowEvidence(offer) {
   return [offer.service_time,offer.service_evidence].every(field=>
     !stripLunchWindows(dashes(String(field??''))).replace(COLON_LUNCH_WINDOW,' ').replace(/\blunch\b/gi,' ').replace(/[()\s]/g,''));
 }
+// December 7: a weekly row printed without a price is complete as printed. A
+// note that ONLY says so (closed vocabulary) is not an uncertainty, provided
+// neither the row's evidence nor its content carries any price or digit-amount.
+// Any other wording, or a price anywhere in the row, keeps the note.
+const ABSENT_PRICE_NOTE=/^\s*(?:(?:no|missing)\s+(?:printed\s+)?price(?:s)?(?:\s+(?:is|was|are))?(?:\s+(?:printed|listed|shown|given|visible))?|price(?:s)?\s+(?:is|are|was)?\s*(?:not|n['’]t)\s+(?:printed|listed|shown|given|visible)(?:\s+(?:for\s+(?:(?:this|the|each|an?)\s+)?(?:individual\s+)?(?:row|day|meal|entry|item|weekday)s?|on\s+(?:the\s+)?poster))?)\s*\.?\s*$/i;
+export function withoutAbsentPriceNotes(entry) {
+  const notes=entry?.uncertainties;
+  if(!Array.isArray(notes) || !notes.length) return entry;
+  const text=`${entry.evidence ?? ''} ${entry.content ?? ''}`;
+  if(text.includes('$') || prices(text).length || /\d+\.\d{2}\b/.test(text)) return entry;
+  return {...entry,uncertainties:notes.filter(note=>!(typeof note==='string' && ABSENT_PRICE_NOTE.test(note)))};
+}
 export function hasUnresolvedUncertainty(offer) {
   const notes=offer?.uncertainties;
   if(!notes?.length) return false;

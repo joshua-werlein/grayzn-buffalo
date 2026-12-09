@@ -2,6 +2,8 @@ import {DELIVERY_HOURS} from './delivery.js';
 import {dateOffset,hourMinute,hoursClock,hoursDate,hoursExpiry,hoursInstant} from './temporary-hours-time.js';
 import {materialHoursNotice,readHoursRows} from '../../workers/fb-feed/temporary-hours-store.js';
 
+// A group whose whole service window is closed: its offers are not shown.
+export const TEMPORARY_UNAVAILABLE='Unavailable due to temporary hours';
 const dayLabel = new Intl.DateTimeFormat('en-US',{weekday:'short',month:'short',day:'numeric',timeZone:'UTC'});
 const scopeLabel = {kitchen:'Kitchen',bar:'Bar',business:'Grayz’n Buffalo'};
 const textClock = ms=>hoursClock(hourMinute(ms));
@@ -80,7 +82,7 @@ export function hoursPresentation(rows,instant=new Date()) {
       const defaults=service==='lunch'?[660,810]:service==='nightly'?[1020,1320]:[600,1560];
       const [from,to]=printedWindow(service_time) ?? defaults;
       const {start,end,first,last}=rangeFor(date,from,to,restrictions);
-      if (first>=last || (date===today && start<now && now>=last && last<end)) return 'Unavailable due to temporary hours';
+      if (first>=last || (date===today && start<now && now>=last && last<end)) return TEMPORARY_UNAVAILABLE;
       if (first>start && last<end) return textClock(first)+'–'+textClock(last)+' only';
       if (first>start) return 'Available from '+textClock(first);
       if (last<end) return 'Available until '+textClock(last);

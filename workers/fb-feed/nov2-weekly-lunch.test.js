@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {harness} from './test-fixture.js';
 import {runImportPipeline,validateExtraction} from './worker.js';
 import {weeklyEntryEvidence} from './evidence.js';
-import {dispatchVerifiedAlerts,beginAlertScan,finishAlertScan,readAlertHealth} from './alert-runtime.js';
+import {dispatchVerifiedAlerts,beginAlertScan,finishAlertScan,readAlertHealth,weeklyRowReasons} from './alert-runtime.js';
 import {ALERT_GRACE_MS,ALERT_LEASE_MS} from './alert-store.js';
 import {alertMessage} from './alert-email.js';
 import {weeklyAlertDetail} from './alert-detail.js';
@@ -674,4 +674,268 @@ test('a staged daily poster without its actual publication is not precedence', a
   const weeklyMessage = f.sent.find(m=>m.incidentKey.includes(':weekly:'));
   assert.ok(weeklyMessage);
   assert.match(alertMessage(weeklyMessage.day,weeklyMessage.code,weeklyMessage).text,/- Monday: Website shows a different automated meal/);
+});
+
+// ── December 7, 2026 regressions ────────────────────────────────────────────
+// The weekly poster printed unpriced rows plus a footer ("ALL SPECIALS COME
+// WITH A DRINK", "DELIVERY AVAILABLE 11-1:30"). A reading that appends the
+// footer to every row must stay held (never published), and the alert must say
+// why per weekday. A faithful reading still publishes all five days.
+const DEC7 = ['2 Topping Pizza Bread','Crispy Signature Sauce Chicken Sandwich with Waffle Fries','Patty Melt with Beer Fries',
+  'Grilled Chicken Bacon Ranch Wrap with Tots','Fish Sandwich with French Fries'];
+const dec7 = (mutate=e=>e) => ({type:'weekly-lunch',
+  poster_evidence:'WEEKLY LUNCH SPECIALS (11-1:30) ALL SPECIALS COME WITH A DRINK. DELIVERY AVAILABLE 11-1:30.',date_range:'',service_time:'11-1:30',
+  entries:DEC7.map((m,i)=>mutate({day_of_week:i+1,content:m,evidence:`${DAYS[i]} - ${m.toUpperCase()}`,uncertainties:[]},i))});
+const footerDrink = e=>({...e,content:`${e.content} and a Drink`});
+
+test('December 7: the faithful unpriced weekly reading validates every weekday', () => {
+  const result = check(dec7());
+  assert.equal(result.validationResult,'ok',result.validationReason);
+  assert.deepEqual(JSON.parse(result.candidateJson).entries.map(e=>e.content),DEC7);
+});
+
+test('December 7: the printed footer drink appended to every row is reconciled to each printed row', () => {
+  const result = check(dec7(footerDrink));
+  assert.equal(result.validationResult,'ok',result.validationReason);
+  assert.equal(result.validationReason,'weekly lunch evidence');
+  assert.deepEqual(JSON.parse(result.candidateJson).entries.map(e=>e.content),DEC7,'rows publish exactly as printed');
+});
+
+test('December 7: an added drink is held when the footer is not in the reading or the change is not trailing', () => {
+  const noFooter = check({...dec7(footerDrink),poster_evidence:'WEEKLY LUNCH SPECIALS (11-1:30) DELIVERY AVAILABLE 11-1:30.'});
+  assert.equal(noFooter.validationResult,'rejected');
+  assert.deepEqual(weeklyRowReasons(noFooter.validationReason),[1,2,3,4,5].map(day=>({day,reason:'row_facts_differ'})));
+  // Any other added or changed fact stays held, footer or not.
+  const extra = check(dec7(e=>({...e,content:e.content+' and Chips and a Drink'})));
+  assert.equal(extra.validationResult,'rejected');
+  const middle = check(dec7(e=>({...e,content:'A Drink with '+e.content})));
+  assert.equal(middle.validationResult,'rejected');
+});
+
+test('December 7: a note that only says no price is printed does not hold an unpriced row', () => {
+  for (const note of ['No price printed','No price listed.','Price not printed','price is not shown on poster','Missing price']) {
+    const result = check(dec7(e=>({...e,uncertainties:[note]})));
+    assert.equal(result.validationResult,'ok',note+': '+result.validationReason);
+    assert.equal(result.validationReason,'weekly lunch evidence');
+    assert.deepEqual(JSON.parse(result.candidateJson).entries.map(e=>e.content),DEC7);
+  }
+});
+
+test('December 7: every other uncertainty, or a printed price, still holds the row', () => {
+  for (const note of ['Price unreadable','No price printed; meal partly obscured','Price may be $9.75','Unclear whether a drink is included']) {
+    const result = check(dec7(e=>({...e,uncertainties:[note]})));
+    assert.equal(result.validationResult,'rejected',note);
+    assert.deepEqual(weeklyRowReasons(result.validationReason).map(r=>r.reason),Array(5).fill('row_uncertain'),note);
+  }
+  // A priced row that claims no price is contradictory: it stays uncertain.
+  const priced = check(dec7(e=>({...e,content:e.content+' $9.75',evidence:e.evidence+' $9.75',uncertainties:['No price printed']})));
+  assert.equal(priced.validationResult,'rejected');
+});
+
+test('December 7: weekly row reasons accept only the validator\'s fixed reasons', () => {
+  assert.deepEqual(weeklyRowReasons('No verified weekly meals: [{"day":2,"reason":"<script>"},{"day":9,"reason":"Weekly meal facts differ from original evidence"}]'),[]);
+  assert.deepEqual(weeklyRowReasons('Invalid or duplicate weekly weekday evidence'),[]);
+  assert.deepEqual(weeklyRowReasons('No verified weekly meals: {'),[]);
+});
+
+test('December 7: one footer-polluted row holds only that weekday; the others publish', async t => {
+  const f = setup(t);
+  f.state.candidate = weekly('plain',(e,i)=>i===1?{...e,evidence:e.evidence.replace(' and a Drink','')}:e);
+  await f.run();
+  assert.equal(f.lunch(2).content,'');
+  [1,3,4,5].forEach(d=>assert.equal(f.lunch(d).content,MEALS[d-1]));
+});
+
+test('December 7: an all-row footer rejection alerts with per-weekday reasons and no meal text', async t => {
+  const f = setup(t);
+  f.state.candidate = weekly('plain',e=>({...e,evidence:e.evidence.replace(' and a Drink','')}));
+  await f.run();
+  assert.ok(f.imports().every(i=>i.validation_result==='rejected'));
+  [1,2,3,4,5].forEach(d=>assert.equal(f.lunch(d).content,''));
+  f.advance(ALERT_GRACE_MS);await f.send();
+  assert.equal(f.sent.length,1);
+  const text = alertMessage(f.sent[0].day,f.sent[0].code,f.sent[0]).text;
+  assert.match(text,/- Monday, Tuesday, Wednesday, Thursday, Friday: Extracted meal did not match the printed row/);
+  assert.doesNotMatch(text,/no weekday meal was verified/);
+  for (const meal of MEALS) assert.ok(!text.includes(meal.split(' $')[0]),'no meal text from AI output');
+});
+
+// The December 7 Monday poster printed "DELIVERY AVAILABLE 11-1:30"; the weekly
+// poster's meal rejection withheld it silently. Delivery is reconciled from
+// delivery evidence; a weekly meal rejection is not delivery evidence.
+const dec7Daily = (f, deliveryEvidence='DELIVERY AVAILABLE 11-1:30', id='583672228384067_1753770000000001') => {
+  const notice = {status:'available',evidence:deliveryEvidence,date_evidence:'',uncertainties:[]};
+  f.readings.set('Monday specials',{day_of_week:1,day_evidence:'MONDAY',poster_evidence:'MONDAY SPECIALS',delivery:notice,
+    offers:[['1) 2 Topping Pizza Bread and a Drink $9.75','11-1:30'],['2) California Burger with Side Salad, Chili or Coleslaw $10.25',''],
+      ['3) Grilled Ham and Cheese with a Cup of Chili or Coleslaw $7.25','']]
+      .map(([content,time])=>({content,evidence:`${content}${time?' (11-1:30)':''}`,service_time:time,service_evidence:time,date_evidence:'',uncertainties:[]}))});
+  f.state.posts.push(post(id,'Monday specials','2026-11-02T15:10:00+0000'));
+};
+const deliveryActive = f => f.db.prepare('SELECT active FROM delivery_automation WHERE id=1').get()?.active ?? 0;
+
+test('December 7: a weekly MEAL rejection no longer withholds independently verified delivery', async t => {
+  const f = setup(t);
+  f.state.candidate = weekly('plain',e=>({...e,evidence:e.evidence.replace(' and a Drink','')}));
+  dec7Daily(f);
+  await f.run();
+  const daily = f.imports().find(i=>i.fb_post_id.endsWith('0001'));
+  assert.equal(daily.validation_result,'ok',daily.validation_reason);
+  assert.ok(f.imports().filter(i=>!i.fb_post_id.endsWith('0001')).every(i=>i.validation_result==='rejected'));
+  assert.equal(deliveryActive(f),1,'delivery published from the daily poster');
+  f.advance(ALERT_GRACE_MS);await f.send();
+  assert.ok(!f.sent.some(m=>m.code==='delivery_failed'),'no delivery alert once delivery is shown');
+  assert.equal(f.incident('weekly')?.state,'attention','the weekly meal rejection is still alerted');
+  assert.ok(f.sent.some(m=>m.code==='validation_rejected'));
+});
+
+test('December 7: a rejected weekly reading that mentions a delivery cancellation still withholds delivery', async t => {
+  const f = setup(t);
+  f.state.candidate = {...weekly('plain',e=>({...e,evidence:e.evidence.replace(' and a Drink','')})),
+    poster_evidence:'WEEKLY LUNCH SPECIALS 11/2-11/6 11am-1:30pm NO DELIVERY THIS WEEK'};
+  dec7Daily(f);
+  await f.run();
+  assert.equal(deliveryActive(f),0,'fail closed on a possible cancellation');
+  assert.equal(f.incident('delivery')?.state,'attention','staff are told delivery is withheld');
+});
+
+test('December 7: a rejected daily-shaped source keeps the fail-closed hold and alerts staff', async t => {
+  const f = setup(t);
+  dec7Daily(f);
+  // A second same-day daily poster whose reading is rejected (wrong printed day).
+  f.readings.set('Another poster',{day_of_week:3,day_evidence:'WEDNESDAY',poster_evidence:'WEDNESDAY SPECIALS',
+    delivery:{status:'none',evidence:'',date_evidence:'',uncertainties:[]},
+    offers:[{content:'Olive Burger $10.25',evidence:'Olive Burger $10.25',service_time:'',service_evidence:'',date_evidence:'',uncertainties:[]}]});
+  f.state.posts.push(post('583672228384067_1753770000000002','Another poster','2026-11-02T15:12:00+0000'));
+  await f.run();
+  assert.equal(deliveryActive(f),0,'the unrelated rejection still withholds delivery');
+  assert.equal(f.incident('delivery')?.state,'attention');
+  f.advance(ALERT_GRACE_MS);await f.send();
+  const message = f.sent.find(m=>m.code==='delivery_failed');
+  assert.ok(message,'delivery alert sent');
+  const text = alertMessage(message.day,message.code,message).text;
+  assert.match(text,/Delivery withheld: a current poster printed delivery/);
+  assert.match(text,/Delivery evidence \(available\): DELIVERY AVAILABLE 11-1:30/);
+});
+
+test('December 7: a staff correction on a held weekday survives reprocessing; a newer verified poster replaces it', async t => {
+  const f = setup(t);
+  // Tuesday's row is unverifiable (meal differs from its printed row); the others publish.
+  f.state.candidate = weekly('plain',(e,i)=>i===1?{...e,content:'Taco Salad with Chips and a Drink $10.50'}:e);
+  await f.run();
+  assert.equal(f.lunch(2).content,'');
+  [1,3,4,5].forEach(d=>assert.equal(f.lunch(d).content,MEALS[d-1]));
+  correct(f,2,'Taco Salad and a Drink $10.50');
+  f.advance(5*60000);await f.run();
+  assert.equal(f.lunch(2).content,'Taco Salad and a Drink $10.50','the same unchanged source does not undo staff');
+  assert.notEqual(f.incident('weekly')?.state,'attention','a staff-corrected held day is not an outage');
+  // A newer, fully verified poster (posted after the staff edit) wins for Tuesday.
+  f.state.candidate = weekly('plain',(e,i)=>i===1?{...e,content:'Taco Salad and a Drink $11.00',evidence:'TUESDAY Taco Salad and a Drink $11.00'}:e);
+  f.state.posts.push(post('583672228384067_1753790000000003','Weekly lunch specials!!!','2026-11-02T15:30:00+0000'));
+  f.advance(15*60000);await f.run();
+  assert.equal(f.lunch(2).content,'Taco Salad and a Drink $11.00');
+});
+
+test('December 7: staff correcting every weekday of a rejected weekly poster ends the alert; a partial correction does not', async t => {
+  const f = setup(t);
+  f.state.candidate = unverified();
+  await f.run();
+  assert.equal(f.incident('weekly').state,'attention');
+  for (const day of [1,2,3,4]) correct(f,day);
+  f.advance(5*60000);await f.run();
+  assert.equal(f.incident('weekly').state,'attention','Friday is still missing');
+  correct(f,5);
+  f.advance(5*60000);await f.run();
+  assert.equal(f.incident('weekly').state,'suppressed');
+  f.advance(ALERT_GRACE_MS);await f.send();
+  assert.equal(f.sent.length,0,'no alert after staff entered every weekday');
+});
+
+// ── December 7 independent review (NO-GO) corrections ────────────────────────
+// The exact production readings of import 9058af6bb97d67c3579c6ab8189b173e
+// (post 583672228384067_1794819922185884), copied verbatim from the read-only
+// evidence in .wrangler/dec7-automation/review-original-rejection.json.
+const DEC7_ATTEMPT0 = {"type":"weekly-lunch","poster_evidence":"WEEKLY LUNCH SPECIALS (11-1:30)","date_range":"","service_time":"11-1:30","entries":[{"day_of_week":1,"content":"2 TOPPING PIZZA BREAD & a Drink","evidence":"MONDAY - 2 TOPPING PIZZA BREAD","uncertainties":[]},{"day_of_week":2,"content":"CRISPY SIGNATURE SAUCE CHICKEN SANDWICH WITH WAFFLE FRIES & a Drink","evidence":"TUESDAY - CRISPY SIGNATURE SAUCE CHICKEN SANDWICH WITH WAFFLE FRIES","uncertainties":[]},{"day_of_week":3,"content":"PATTY MELT WITH BEER FRIES & a Drink","evidence":"WEDNESDAY - PATTY MELT WITH BEER FRIES","uncertainties":[]},{"day_of_week":4,"content":"GRILLED CHICKEN BACON RANCH WRAP WITH TOTS & a Drink","evidence":"THURSDAY - GRILLED CHICKEN BACON RANCH WRAP WITH TOTS","uncertainties":[]},{"day_of_week":5,"content":"FISH SANDWICH WITH FRENCH FRIES & a Drink","evidence":"FRIDAY - FISH SANDWICH WITH FRENCH FRIES","uncertainties":[]}]};
+const DEC7_FINAL = {"type":"weekly-lunch","poster_evidence":"WEEKLY LUNCH SPECIALS (11-1:30)","date_range":"","service_time":"11-1:30","entries":[{"day_of_week":1,"content":"2 TOPPING PIZZA BREAD & a Drink","evidence":"MONDAY - 2 TOPPING PIZZA BREAD","uncertainties":["Price not listed for individual meal"]},{"day_of_week":2,"content":"CRISPY SIGNATURE SAUCE CHICKEN SANDWICH WITH WAFFLE FRIES & a Drink","evidence":"TUESDAY - CRISPY SIGNATURE SAUCE CHICKEN SANDWICH WITH WAFFLE FRIES","uncertainties":["Price not listed for individual meal"]},{"day_of_week":3,"content":"PATTY MELT WITH BEER FRIES & a Drink","evidence":"WEDNESDAY - PATTY MELT WITH BEER FRIES","uncertainties":["Price not listed for individual meal"]},{"day_of_week":4,"content":"GRILLED CHICKEN BACON RANCH WRAP WITH TOTS & a Drink","evidence":"THURSDAY - GRILLED CHICKEN BACON RANCH WRAP WITH TOTS","uncertainties":["Price not listed for individual meal"]},{"day_of_week":5,"content":"FISH SANDWICH WITH FRENCH FRIES & a Drink","evidence":"FRIDAY - FISH SANDWICH WITH FRENCH FRIES","uncertainties":["Price not listed for individual meal"]}]};
+const DEC7_READING_WINDOW = {today:'2026-12-07',weekday:1};
+const reasonsOf = r => JSON.parse(r.validationReason.slice('No verified weekly meals: '.length)).map(x=>x.reason);
+
+test('December 7 review: both production readings stay held because their footer drink is not in their evidence', () => {
+  // Attempt 0: "& a Drink" appended to every row, no footer recorded.
+  const first = validateExtraction(JSON.stringify(DEC7_ATTEMPT0),true,DEC7_READING_WINDOW);
+  assert.equal(first.validationResult,'rejected');
+  assert.deepEqual(reasonsOf(first),Array(5).fill('Weekly meal facts differ from original evidence'));
+  // Final reading: the absent-price note no longer holds a row; the unproven
+  // drink still does (missing footer evidence is never assumed).
+  const final = validateExtraction(JSON.stringify(DEC7_FINAL),true,DEC7_READING_WINDOW);
+  assert.equal(final.validationResult,'rejected');
+  assert.deepEqual(reasonsOf(final),Array(5).fill('Weekly meal facts differ from original evidence'));
+});
+
+test('December 7 review: the exact wording "Price not listed for individual meal" does not hold verified unpriced rows', () => {
+  const isolated = check(dec7(e=>({...e,uncertainties:['Price not listed for individual meal']})));
+  assert.equal(isolated.validationResult,'ok',isolated.validationReason);
+  assert.deepEqual(JSON.parse(isolated.candidateJson).entries.map(e=>e.content),DEC7);
+  // A prompt-conformant reading of the production poster (footer copied into
+  // poster_evidence) verifies all five rows, unpriced, without an invented price.
+  const faithful = {...DEC7_FINAL,poster_evidence:'WEEKLY LUNCH SPECIALS (11-1:30) ALL SPECIALS COME WITH A DRINK. DELIVERY AVAILABLE 11-1:30.'};
+  const result = validateExtraction(JSON.stringify(faithful),true,DEC7_READING_WINDOW);
+  assert.equal(result.validationResult,'ok',result.validationReason);
+  const contents = JSON.parse(result.candidateJson).entries.map(e=>e.content);
+  assert.equal(contents.length,5);
+  for (const c of contents) { assert.doesNotMatch(c,/\$|\d+\.\d{2}|drink/i); }
+});
+
+test('December 7 review: unreadable, conflicting or mixed price notes still hold the row', () => {
+  for (const note of ['Price not listed for individual meal, maybe $9','Price not listed; text blurry','Price unclear','Price not listed for individual meal?  Possibly $8']) {
+    const result = check(dec7(e=>({...e,uncertainties:[note]})));
+    assert.equal(result.validationResult,'rejected',note);
+  }
+  const conflicting = check(dec7(e=>({...e,content:e.content+' $9.75',evidence:e.evidence+' $8.75',uncertainties:[]})));
+  assert.equal(conflicting.validationResult,'rejected');
+  const priced = check(dec7(e=>({...e,content:e.content+' $9.75',evidence:e.evidence+' $9.75',uncertainties:['Price not listed for individual meal']})));
+  assert.equal(priced.validationResult,'rejected','a printed price contradicts an absent-price note');
+});
+
+test('December 7 review: verified unpriced weekly rows publish without a price', async t => {
+  const f = setup(t);
+  f.state.posts=[f.state.posts[0]];
+  f.state.candidate = {...weekly('plain'),entries:weekly('plain').entries.map(e=>{
+    const meal=e.content.replace(' $10.50','');return {...e,content:meal,evidence:e.evidence.replace(' $10.50',''),uncertainties:['Price not listed for individual meal']};})};
+  await f.run();
+  for (const day of [1,2,3,4,5]) assert.equal(f.lunch(day).content,MEALS[day-1].replace(' $10.50',''));
+});
+
+// Staff-correction ordering uses verified source-version time, not the post's
+// original creation time.
+const staffCorrectedRejectedWeekly = async t => {
+  const f=setup(t);f.state.posts=[f.state.posts[0]];f.state.candidate=unverified();
+  await f.run();for(const day of [1,2,3,4,5])correct(f,day);
+  f.advance(5*60000);await f.run();assert.equal(f.incident('weekly').state,'suppressed');
+  return f;
+};
+test('December 7 review: an edited caption newer than staff corrections keeps its rejected-weekly alert', async t => {
+  const f=await staffCorrectedRejectedWeekly(t);
+  f.state.posts[0]={...f.state.posts[0],message:'Revised weekly lunch specials!',updated_time:'2026-11-02T15:30:00+0000'};
+  f.advance(15*60000);await f.run();
+  assert.equal(f.imports().length,2,'a genuine newer source version was read');
+  assert.equal(f.imports().at(-1).validation_result,'rejected');
+  assert.equal(f.incident('weekly').state,'attention','staff corrected before the revised source, so its failure must alert');
+  for(const day of [1,2,3,4,5])assert.equal(f.lunch(day).content,'Staff meal $9','a rejected revision never overwrites staff');
+});
+test('December 7 review: an edited image newer than staff corrections keeps its rejected-weekly alert', async t => {
+  const f=await staffCorrectedRejectedWeekly(t);
+  f.state.posts[0]={...f.state.posts[0],full_picture:f.state.posts[0].full_picture+'?v=2',updated_time:'2026-11-02T15:30:00+0000'};
+  const prior=globalThis.fetch;
+  t.mock.method(globalThis,'fetch',async (input,...rest)=>String(input?.url ?? input).includes('?v=2')
+    ? new Response(new Uint8Array([255,216,255,217]),{headers:{'content-type':'image/jpeg'}}) : prior(input,...rest));
+  f.advance(15*60000);await f.run();
+  assert.equal(f.imports().length,2,'the edited image is a new source version');
+  assert.equal(f.incident('weekly').state,'attention');
+});
+test('December 7 review: a comment-only timestamp change never outranks staff corrections', async t => {
+  const f=await staffCorrectedRejectedWeekly(t);
+  f.state.posts[0]={...f.state.posts[0],updated_time:'2026-11-02T15:30:00+0000'};
+  f.advance(15*60000);await f.run();
+  assert.equal(f.incident('weekly').state,'suppressed');
+  for(const day of [1,2,3,4,5])assert.equal(f.lunch(day).content,'Staff meal $9');
 });

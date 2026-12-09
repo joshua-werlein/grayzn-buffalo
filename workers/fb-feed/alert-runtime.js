@@ -58,7 +58,7 @@ export async function beginAlertScan(env,day,started=Date.now()) {
 // its hash is persisted. Content is never copied into the outbox or telemetry.
 async function snapshot(env,scan,version=PROOF_VERSION,targets=null) {
   if(version===PROOF_VERSION && !targets) {
-    const {results:sources}=await env.DB.prepare(`SELECT candidate_json,fb_created_time,processing_status,
+    const {results:sources}=await env.DB.prepare(`SELECT candidate_json,extracted_json,fb_created_time,processing_status,
       validation_result,image_r2_key,review_status FROM special_imports WHERE id IN (SELECT value FROM json_each(?1))`)
       .bind(scan.source_ids).all();
     targets=weeklyLunchAlertTargets(env,sources,scan.day);
@@ -117,6 +117,24 @@ function advertised(s) {
   return rows.every(Boolean)?rows:null;
 }
 const WEEKLY_PUBLICATION_HOLDS=new Set(['missing_destination','ineligible']);
+// The validator's whole-poster rejection after every row failed independently
+// ("No verified weekly meals: [...]"). Only its own fixed reasons map to codes;
+// anything else stays the generic rejection. No AI text is carried.
+const WEEKLY_ROW_CODES={'Weekly meal facts differ from original evidence':'row_facts_differ',
+  'Meal facts differ from original evidence':'row_facts_differ',
+  'Missing or uncertain weekly meal evidence':'row_uncertain','Uncertain extracted offer':'row_uncertain',
+  'Ambiguous price evidence':'row_price','Ambiguous offer price evidence':'row_price','Conflicting offer price':'row_price',
+  'Missing price in original meal evidence':'row_price','Missing corroborating price evidence':'row_price'};
+export function weeklyRowReasons(reason) {
+  const prefix='No verified weekly meals: ';
+  if(typeof reason!=='string' || !reason.startsWith(prefix) || reason.length>4000) return [];
+  try {
+    const rows=JSON.parse(reason.slice(prefix.length));
+    if(!Array.isArray(rows)) return [];
+    return rows.flatMap(r=>Number.isInteger(r?.day) && r.day>=1 && r.day<=5 && Object.hasOwn(WEEKLY_ROW_CODES,r?.reason)
+      ? [{day:r.day,reason:WEEKLY_ROW_CODES[r.reason]}] : []);
+  } catch {return [];}
+}
 
 // Same-day deduplication identity for Weekly Lunch. Equivalent posters with
 // different Facebook IDs share it; a different week, weekday or meal is a new
@@ -174,6 +192,19 @@ async function assessWeekly(env,scan,snap,now,sourceIds) {
     const group=groups.filter(g=>g.collection_id===collection?.id && g.day_of_week===day && g.service==='lunch' && g.enabled===1);
     return group.length===1 ? slots.find(x=>x.group_id===group[0].id && x.position===1) : null;
   };
+  // December 7: staff entering a held weekday's lunch AFTER the poster is the
+  // requested correction, not an outage. A newer Facebook poster still wins.
+  // Ordering uses the verified source-version time (publication's ordering), not
+  // the post's original creation time: an edited caption or image is newer
+  // evidence. An unknown version order never proves a staff correction.
+  const versionTimes=await verifiedPostTimes(env,sources);
+  const staffCorrected=(weekId,day,source)=>{
+    const slot=lunchSlot(weekId,day);
+    const edited=Date.parse(slot?.manual_edited_at ?? ''),posted=versionTimes.get(source?.id);
+    return !!slot?.content?.trim() && slot.origin==='manual' && slot.manual_locked===1
+      && Number.isFinite(edited) && Number.isFinite(posted) && edited>posted;
+  };
+  const weekContaining=day=>(snap.data[1] ?? []).filter(w=>w.week_start_date<=day && w.week_end_date>=day);
   const dailyPublished=(weekId,day)=>{
     const slot=lunchSlot(weekId,day);
     return !!slot?.content && slot.origin==='automation' && slot.manual_locked===0 && slot.last_auto_value===slot.content
@@ -188,7 +219,11 @@ async function assessWeekly(env,scan,snap,now,sourceIds) {
     const own=[];
     if(r.reason==='no_matching_week') own.push({category:'publication',reason:'no_matching_week',dateRange:r.dateRange});
     else if(r.reason==='invalid_evidence') own.push({category:'validation',reason:'invalid_evidence'});
-    for(const d of r.unresolvedDays??[]) own.push({category:'validation',reason:'unverified_meal',day:d.day,detail:d.reason});
+    const source=sources.find(s=>s.id===r.sourceId);
+    for(const d of r.unresolvedDays??[]) {
+      if(staffCorrected(r.weekId,d.day,source)) {suppressedDays++;continue;}
+      own.push({category:'validation',reason:'unverified_meal',day:d.day,detail:d.reason});
+    }
     for(const day of r.conflictDays??[]) own.push({category:'publication',reason:'source_conflict',day});
     for(const day of r.pendingDays??[]) own.push({category:'publication',reason:'unwritten',day});
     for(const h of r.held??[]) {
@@ -222,9 +257,14 @@ async function assessWeekly(env,scan,snap,now,sourceIds) {
     const covered=rows && rows.every(a=>(inspection??[]).some(r=>r.entries?.some(e=>e.day===a.day && e.key===a.key)
       && r.held?.some(h=>h.day===a.day && h.reason==='published')));
     if(covered) continue;
+    // A rejected poster whose every advertised weekday staff have since
+    // corrected (in the one week containing today) needs nothing more.
+    const weeks=weekContaining(scan.day);
+    if(rows && weeks.length===1 && rows.every(a=>staffCorrected(weeks[0].id,a.day,s))) {suppressedDays++;continue;}
     cause??=observed.code;
     failures.push({category:['ai_budget_exhausted','retry_exhausted','import_failed'].includes(observed.code)?'extraction':'validation',
-      reason:observed.code,days:rows?.map(r=>r.day)??[],rows,sourceId:s.id});
+      reason:observed.code,days:rows?.map(r=>r.day)??[],rows,sourceId:s.id,
+      ...(observed.code==='validation_rejected'?{rowReasons:weeklyRowReasons(s.validation_reason)}:{})});
   }
   if(failures.length) {
     const r=result('attention',cause??(failures.some(f=>f.category==='validation')?'validation_rejected':'publication_blocked'),failures,inspection??[]);
@@ -450,6 +490,13 @@ async function assess(env,scan,snap) {
   if(w.open && manual==='auto') {
     const saved=snap.data[6].find(s=>s.id===1);
     if(expected.expectedActive) delivery.state=resolveDeliveryDisplay(manual,saved,new Date(now))==='available'?'resolved':'attention';
+    // A current poster printed delivery, but another current source (rejected,
+    // conflicting or staff-excluded) withholds it. The fail-closed hold stays;
+    // staff are told instead of the outage staying silent. Still-processing
+    // sources report 'pending', never 'withheld'. An explicit cancellation is an
+    // intentional outcome, not an outage.
+    else if(expected.status==='withheld' && (expected.sourceOutcomes??[]).some(s=>s.status==='available')
+      && !(expected.sourceOutcomes??[]).some(s=>s.status==='cancelled')) delivery.state='attention';
     else if(['pending','withheld'].includes(expected.status)) delivery.state='pending';
   }
   if(delivery.state==='attention') {

@@ -2,6 +2,7 @@
 import { visibleSlots, type SpecialGroup } from '../lib/specials-store';
 import {presentHomeSpecial,presentSpecial} from '../lib/section-links.js';
 import {isFullDayClosure} from '../lib/special-closure.js';
+import {TEMPORARY_UNAVAILABLE} from '../lib/temporary-hours.js';
 interface Props { group: SpecialGroup; showTime?: boolean; sections?: string[]; wing?: {lines: string[]; priced: boolean; source: string} | null; homeCard?: boolean; temporaryAvailability?: string }
 const { group, showTime = true, sections = [], wing = null, homeCard = false, temporaryAvailability = '' } = Astro.props;
 const present = homeCard ? presentHomeSpecial : presentSpecial;
@@ -16,6 +17,10 @@ const visible = (group.enabled ? visibleSlots(group) : []).filter(slot => {
   return true;
 });
 const closureOnly = visible.every(slot => isFullDayClosure(slot.content));
+// A staff closure entry already says so; otherwise a fully unavailable group
+// keeps its label and the notice but never lists offers customers cannot order.
+const availability = closureOnly ? '' : temporaryAvailability;
+const hideOffers = availability === TEMPORARY_UNAVAILABLE;
 const slots = visible.map(slot => {
   const shown = present(group, slot, sections.filter(id => !linked.has(id)), wing);
   if (shown.link) linked.add(shown.link.id);
@@ -23,8 +28,8 @@ const slots = visible.map(slot => {
 });
 ---
 {slots.length > 0 && <section class="special-group">
-  <p class="special-group__label">{group.label}{temporaryAvailability ? <span>{temporaryAvailability}</span> : showTime && !closureOnly && group.service_time && <span>{group.service_time}</span>}</p>
-  <ul class="special-group__items">{slots.map(({link, text}) => <li>{link && <a class="special-group__section-link" href={link.href} data-section-link={link.id}>{link.label}</a>}{text && <span class:list={{'special-group__linked-text': link}}>{text}</span>}</li>)}</ul>
+  <p class="special-group__label">{group.label}{availability ? <span>{availability}</span> : showTime && !closureOnly && group.service_time && <span>{group.service_time}</span>}</p>
+  {!hideOffers && <ul class="special-group__items">{slots.map(({link, text}) => <li>{link && <a class="special-group__section-link" href={link.href} data-section-link={link.id}>{link.label}</a>}{text && <span class:list={{'special-group__linked-text': link}}>{text}</span>}</li>)}</ul>}
 </section>}
 <style>
 .special-group{min-width:0;align-self:start}

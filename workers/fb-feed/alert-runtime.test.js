@@ -1026,6 +1026,134 @@ test('November 10: the complete poster publishes with no Mexican Night incident 
   f.advance(ALERT_GRACE_MS);await f.run();assert.equal(f.mexicanSent().length,0);
 });
 
+// December 8: the reading the corrected prompts ask for keeps the dish's own
+// add-on in that dish's description and evidence, beside the general add-ons.
+const dishAddOn=()=>{const m=clean(NOV10);Object.assign(m.groups[1].items[2],{description:'Add nacho cheese or salsa +$1.50',
+  evidence:'Chips & Salsa or Chips & Cheese ... $4.00  Add nacho cheese or salsa +$1.50'});return m;};
+
+test('December 8: a dish add-on read under its dish publishes its printed price, keeps the general add-on, and sends nothing',async t=>{
+  const f=november10(t,[dishAddOn()]);await f.run();
+  const row=f.imports()[0];
+  assert.equal(row.processing_status,'staged');assert.equal(row.validation_result,'ok');
+  const menu=f.menu();
+  assert.ok(menu.includes('Chips & Salsa or Chips & Cheese ... $4.00\nAdd Nacho Cheese or Salsa +$1.50'),JSON.stringify(menu));
+  assert.equal(menu.filter(c=>c==='Add Nacho Cheese $1.50').length,1,JSON.stringify(menu));
+  assert.ok(!menu.some(c=>/^Add Nacho Cheese or Salsa/i.test(c)),JSON.stringify(menu));
+  // Every other printed price is unchanged.
+  for(const price of ['2 Soft Shell ... $7.75','Enchilada ... $9.25','Burrito ... $10.25','Nacho Deluxe ... $9.75','Chimichanga ... $12.25',
+    'Taco Salad ... Large $9.00 | Small $8.50 | Mini $6.00'])
+    assert.ok(menu.some(c=>c.startsWith(price)),price);
+  for(const extra of ['Substitute Chicken $1.50','Substitute Queso $0.50','Substitute Shredded Cheese For Nacho Cheese $0.50'])
+    assert.ok(menu.some(c=>c.toLowerCase()===extra.toLowerCase()),extra);
+  assert.deepEqual(f.mexican(),[]);
+  f.advance(ALERT_GRACE_MS);await f.run();assert.equal(f.sent.length,0);
+});
+
+// December 8, 2026 production: an empty caption, attempt 0 (dish add-on read,
+// evidence title-only) rejected, attempt 1 (add-on dropped) published.
+const DEC8=JSON.parse(readFileSync(new URL('../../tests/fixtures/dec8-mexican-night.json',import.meta.url),'utf8'));
+function december8(t,readings) {
+  const f=november10(t,readings,'');
+  f.state.now=Date.parse('2026-12-08T21:03:34Z');
+  Object.assign(f.state.posts[0],{id:'583672228384067_1796672058667337',created_time:'2026-12-08T21:02:23+0000',updated_time:'2026-12-08T21:02:23+0000'});
+  f.db.exec("UPDATE weekly_specials SET week_start_date='2026-12-07',week_end_date='2026-12-13' WHERE id=9000");
+  f.db.exec("UPDATE special_collections SET section_week_start='2026-12-07',section_service_date='2026-12-08',updated_at='2026-12-06T01:00:24.461Z' WHERE id='mexican-night'");
+  return f;
+}
+const dec8Corrected=()=>{const m=structuredClone(DEC8.attempt1);
+  Object.assign(m.groups.flatMap(g=>g.items).find(i=>i.title.startsWith('Chips')),
+    {description:'Add nacho cheese or salsa +$1.50',evidence:'Chips & Salsa or Chips & Cheese ... $4.00 Add nacho cheese or salsa +$1.50'});return m;};
+
+test('December 8 production: the dropped add-on publishes without an invented price and alerts once as unconfirmed',async t=>{
+  const f=december8(t,[DEC8.attempt0,DEC8.attempt1]);await f.run();
+  assert.equal(f.requests.length,2);
+  const row=f.imports()[0];
+  assert.equal(row.processing_status,'staged');assert.equal(row.validation_result,'ok');
+  const menu=f.menu();
+  // Matches production: the recurring line is kept, never priced by inference.
+  assert.ok(menu.includes('Chips & Salsa or Chips & Cheese ... $4.00\nAdd Nacho Cheese or Salsa'),JSON.stringify(menu));
+  assert.ok(!menu.some(c=>/or salsa \+?\$/i.test(c)),JSON.stringify(menu));
+  assert.equal(menu.filter(c=>c==='Add Nacho Cheese $1.50').length,1);
+  f.advance(ALERT_GRACE_MS);await f.run();
+  assert.deepEqual(f.sent.map(m=>m.code),['mexican_night_incomplete']);
+  assert.deepEqual(f.sent[0].detail.entries,['Add Nacho Cheese or Salsa']);
+  for(let i=0;i<3;i++){f.advance(30*60000);await f.run();}
+  assert.equal(f.sent.length,1);
+});
+
+test('December 8 production: the repair request no longer tells the model to keep only ingredients',async t=>{
+  const f=december8(t,[DEC8.attempt0,dec8Corrected()]);await f.run();
+  const repair=f.requests[1].messages[1].content[0].text;
+  assert.ok(repair.includes('Mexican Night item facts differ from original evidence: \\"2 Soft Shell ... $7.75\\"'),repair.slice(-600));
+  assert.match(repair,/never delete printed text or a printed price from the item/);
+  assert.doesNotMatch(repair,/keep only ingredients in the description/);
+});
+
+test('December 8 production: a corrected reread publishes $1.50 under Chips, keeps the general add-on, and sends nothing',async t=>{
+  const f=december8(t,[DEC8.attempt0,dec8Corrected()]);await f.run();
+  const menu=f.menu();
+  assert.ok(menu.includes('Chips & Salsa or Chips & Cheese ... $4.00\nAdd Nacho Cheese or Salsa +$1.50'),JSON.stringify(menu));
+  for(const price of ['2 Soft Shell ... $7.75','Enchilada ... $9.25','Burrito ... $10.25','Nacho Deluxe ... $9.75','Chimichanga ... $12.25',
+    'Taco Salad ... Large $9.00 | Small $8.50 | Mini $6.00'])
+    assert.ok(menu.some(c=>c.startsWith(price)),price);
+  for(const extra of ['Substitute Chicken $1.50','Add Nacho Cheese $1.50','Substitute Queso $0.50','Substitute Shredded Cheese For Nacho Cheese $0.50'])
+    assert.equal(menu.filter(c=>c.toLowerCase()===extra.toLowerCase()).length,1,extra);
+  assert.deepEqual(f.mexican(),[]);
+  f.advance(ALERT_GRACE_MS);await f.run();assert.equal(f.sent.length,0);
+});
+
+// Sol's final review: the current poster's placement is canonical. History never
+// moves a priced general entry, and duplicate identities hold for review.
+test('December 8 review: a newer poster printing the add-on in its general list publishes it there, with no stored dish line',async t=>{
+  const m=structuredClone(DEC8.attempt1);
+  m.groups.push({label:'Substitutions & Add-ons',items:[{title:'Add nacho cheese or salsa +$1.50',description:'',evidence:'Add nacho cheese or salsa +$1.50',uncertainties:[]}]});
+  const f=december8(t,[m]);await f.run();
+  assert.equal(f.imports()[0].validation_result,'ok');
+  const menu=f.menu();
+  assert.equal(menu.filter(c=>/^Add Nacho Cheese or Salsa \+\$1\.50$/i.test(c)).length,1,JSON.stringify(menu));
+  // The stored dish line is not kept beside the separately printed entry.
+  assert.ok(menu.includes('Chips & Salsa or Chips & Cheese ... $4.00'),JSON.stringify(menu));
+  assert.equal(menu.filter(c=>c==='Add Nacho Cheese $1.50').length,1);
+  f.advance(ALERT_GRACE_MS);await f.run();assert.equal(f.sent.length,0);
+});
+
+for(const [name,prices] of [['conflicting prices',['$1.50','$2.50']],['conflicting prices, reversed',['$2.50','$1.50']],['identical entries',['$1.50','$1.50']]])
+  test(`December 8 review: duplicate add-on identities (${name}) hold the whole menu and alert once`,async t=>{
+    const m=structuredClone(DEC8.attempt1);
+    m.groups.push({label:'Substitutions & Add-ons',items:prices.map(p=>({title:`Add nacho cheese or salsa +${p}`,description:'',evidence:`Add nacho cheese or salsa +${p}`,uncertainties:[]}))});
+    const f=december8(t,[m]);const before=f.menu();await f.run();
+    assert.deepEqual(f.menu(),before);
+    assert.ok(!f.menu().some(c=>/\+\$[12]\.50/.test(c)));
+    f.advance(ALERT_GRACE_MS);await f.run();
+    assert.deepEqual(f.sent.map(s=>s.code),['mexican_night_failed']);
+    for(let i=0;i<2;i++){f.advance(30*60000);await f.run();}
+    assert.equal(f.sent.length,1);
+  });
+
+test('December 8 review: a newer poster with a new dish add-on price publishes that price, never the earlier one',async t=>{
+  const m=dec8Corrected();
+  Object.assign(m.groups.flatMap(g=>g.items).find(i=>i.title.startsWith('Chips')),
+    {description:'Add nacho cheese or salsa +$2.00',evidence:'Chips & Salsa or Chips & Cheese ... $4.00 Add nacho cheese or salsa +$2.00'});
+  const f=december8(t,[m]);
+  // A staff-priced earlier week must not carry over into a newer poster's price.
+  f.db.exec("UPDATE special_slots SET content='Chips & Salsa or Chips & Cheese\nAdd Nacho Cheese or Salsa +$1.50' WHERE content LIKE 'Chips & Salsa%' AND group_id LIKE 'mexican-night:%'");
+  await f.run();
+  const menu=f.menu();
+  assert.ok(menu.includes('Chips & Salsa or Chips & Cheese ... $4.00\nAdd Nacho Cheese or Salsa +$2.00'),JSON.stringify(menu));
+  assert.ok(!menu.some(c=>c.includes('$1.50') && /or salsa/i.test(c)),JSON.stringify(menu));
+  f.advance(ALERT_GRACE_MS);await f.run();assert.equal(f.sent.length,0);
+});
+
+test('December 8 production: an unreadable dish add-on price still holds the menu for review',async t=>{
+  const m=dec8Corrected();m.groups.flatMap(g=>g.items).find(i=>i.title.startsWith('Chips')).uncertainties=['add-on price partly hidden'];
+  const f=december8(t,[m,m]);const before=f.menu();await f.run();
+  assert.equal(f.imports()[0].validation_result,'rejected');
+  assert.match(f.imports()[0].validation_reason,/^Uncertain Mexican Night item: "Chips/);
+  assert.deepEqual(f.menu(),before);
+  f.advance(ALERT_GRACE_MS);await f.run();
+  assert.deepEqual(f.sent.map(m=>m.code),['mexican_night_failed']);
+});
+
 test('November 10: a published menu missing the Chips add-on line alerts once, naming it, as missing information',async t=>{
   const f=november10(t,[NOV10,clean(NOV10)]);await f.run();
   // Publication is unchanged: the recurring line stays, without an invented price.

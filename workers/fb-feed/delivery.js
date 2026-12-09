@@ -1,6 +1,6 @@
 import {deliveryWindow} from '../../src/lib/delivery.js';
 import {validateCurrentDay,validateWeeklyLunch,hasWeeklyLunchEvidence,WEEKDAY_ENCODING_MISMATCH} from './reconcile.js';
-import {normalizeWeeklyRange} from './evidence.js';
+import {normalizeWeeklyRange,withoutAbsentPriceNotes} from './evidence.js';
 import {parserVersionFor} from './classify.js';
 import {retailPromotionCue} from './events.js';
 
@@ -82,6 +82,92 @@ export async function expireDelivery(env, now = new Date(Date.now())) {
     .bind(now.toISOString(),w.day,w.open?1:0).run();
 }
 
+// December 7 (independent review P1): a rejected weekly or Mexican Night
+// reading stops withholding delivery only with POSITIVE evidence that its
+// rejection concerned meals alone. Required, all of:
+// - finished, food-rejected, image-backed, not excluded by staff;
+// - a structurally complete dedicated reading (weekly rows or Mexican items),
+//   with no daily/delivery fields;
+// - the validator's own fixed rejection reason, accounting for every row;
+// - no AI uncertainty other than a closed-vocabulary "no price printed" note;
+// - no delivery wording in any row or item, and any delivery wording in the
+//   poster heading/footer or caption is a plain printed availability statement.
+// Anything malformed, unreadable, ambiguous or unrecognized keeps the veto.
+// The validator's fixed per-row reasons that concern only a row's own meal or
+// price text (compared deterministically); 'Missing or uncertain' is accepted
+// only together with the uncertainty check below. 'Invalid offer evidence' and
+// every unlisted reason keep the veto.
+const WEEKLY_MEAL_ONLY_REASONS=new Set(['Weekly meal facts differ from original evidence','Meal facts differ from original evidence',
+  'Missing or uncertain weekly meal evidence','Conflicting offer price','Ambiguous price evidence','Ambiguous offer price evidence',
+  'Missing price in original meal evidence','Missing corroborating price evidence']);
+const MEXICAN_MEAL_ONLY_REASON=/^Mexican Night item facts differ from original evidence: "(?:[^"\\]|\\.){0,160}"$/;
+const DELIVERY_WORD=/\bdeliver(?:y|ies|ing|ed)?\b/i;
+const TIME=String.raw`\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?`;
+// A plain availability statement, optionally with one time range. It must
+// stand alone: start of text, after punctuation, or after a footer word such as
+// "DRINK" when a reading joins footer lines with spaces. A qualifier before or
+// after it ("limited", "only Monday", "?") leaves a delivery word behind.
+const PLAIN_DELIVERY=new RegExp(String.raw`(?<=^|[\n|•·.!;,:)\]]\s*|\b(?:drinks?|specials|lunch|${TIME})\s+)(?:free\s+)?delivery\s+(?:is\s+)?available(?:\s*\(?\s*(?:from\s+)?${TIME}\s*(?:-|–|—|to)\s*${TIME}\s*\)?)?(?=\s*(?:$|[\n|•·.!;,]))`,'gi');
+const plainString=(v,max)=>typeof v==='string' && v.length<=max;
+const plainObject=v=>!!v && typeof v==='object' && !Array.isArray(v);
+const uncertaintiesOk=(v)=>v===undefined || (Array.isArray(v) && v.length<=8 && v.every(n=>plainString(n,300)));
+// Poster-wide text: no cancellation, and every delivery mention is a plain "available" statement.
+function plainDeliveryText(text) {
+  if (!plainString(text,2400) || CANCELLATION.test(text)) return false;
+  return !DELIVERY_WORD.test(text.replace(PLAIN_DELIVERY,' '));
+}
+function weeklyMealOnly(source,raw) {
+  const entries=raw.entries;
+  if (!Array.isArray(entries) || !entries.length || entries.length>5) return false;
+  const days=new Set();
+  for (const e of entries) {
+    if (!plainObject(e) || !Number.isInteger(e.day_of_week) || e.day_of_week<1 || e.day_of_week>5 || days.has(e.day_of_week)
+      || !plainString(e.content,300) || !e.content.trim() || !plainString(e.evidence,600) || !e.evidence.trim()
+      || !uncertaintiesOk(e.uncertainties)) return false;
+    days.add(e.day_of_week);
+    if (DELIVERY_WORD.test(e.content) || DELIVERY_WORD.test(e.evidence) || CANCELLATION.test(`${e.content} ${e.evidence}`)) return false;
+    // Only a positively recognized absent-price note may remain; any other AI note is unexplained.
+    if (withoutAbsentPriceNotes(e).uncertainties?.length) return false;
+  }
+  const prefix='No verified weekly meals: ', reason=source.validation_reason;
+  if (!plainString(reason,4000) || !reason.startsWith(prefix)) return false;
+  let rows;
+  try { rows=JSON.parse(reason.slice(prefix.length)); } catch { return false; }
+  if (!Array.isArray(rows) || rows.length!==days.size) return false;
+  const seen=new Set();
+  for (const r of rows) {
+    if (!plainObject(r) || !days.has(r.day) || seen.has(r.day) || !WEEKLY_MEAL_ONLY_REASONS.has(r.reason)) return false;
+    seen.add(r.day);
+  }
+  return true;
+}
+function mexicanMealOnly(source,raw) {
+  const groups=raw.groups;
+  if (!Array.isArray(groups) || !groups.length || groups.length>12) return false;
+  let count=0;
+  for (const g of groups) {
+    if (!plainObject(g) || !Array.isArray(g.items) || !g.items.length) return false;
+    for (const item of g.items) {
+      count++;
+      if (!plainObject(item) || !plainString(item.title,300) || !item.title.trim() || !plainString(item.description ?? '',600)
+        || !plainString(item.evidence,600) || !item.evidence.trim() || !uncertaintiesOk(item.uncertainties) || item.uncertainties?.length) return false;
+      const text=`${item.title} ${item.description ?? ''} ${item.evidence} ${g.label ?? ''}`;
+      if (DELIVERY_WORD.test(text) || CANCELLATION.test(text)) return false;
+    }
+  }
+  return count<=60 && plainString(source.validation_reason,200) && MEXICAN_MEAL_ONLY_REASON.test(source.validation_reason)
+    && plainDeliveryText(String(raw.schedule ?? ''));
+}
+export function mealOnlyRejection(source,raw) {
+  if (source?.processing_status!=='failed' || source.validation_result!=='rejected' || !source.image_r2_key
+    || !['pending','accepted'].includes(source.review_status)) return false;
+  if (!plainObject(raw) || 'delivery' in raw || 'offers' in raw || 'day_of_week' in raw) return false;
+  if (!plainDeliveryText(raw.poster_evidence) || !plainDeliveryText(String(source.caption ?? ''))) return false;
+  if (raw.type==='weekly-lunch') return !('groups' in raw) && weeklyMealOnly(source,raw);
+  if (raw.type==='mexican-night') return !('entries' in raw) && mexicanMealOnly(source,raw);
+  return false;
+}
+
 export async function reconcileDelivery(env,{sourceIds,observedAt,inspectOnly=false}) {
   const now=new Date(Date.now()), w=deliveryWindow(now);
   if (!w.open || deliveryWindow(new Date(observedAt)).day!==w.day) return {status:'expired',day:w.day,observedAt};
@@ -113,6 +199,11 @@ export async function reconcileDelivery(env,{sourceIds,observedAt,inspectOnly=fa
       sourceOutcomes.push({id:source.id,status:'retail'});
       continue;
     }
+    // December 7: a weekly or Mexican Night poster whose MEALS failed validation
+    // is not a daily poster, so it never establishes or cancels delivery by
+    // itself. Its meal rejection must not withhold delivery verified by today's
+    // daily poster. Anything that could be about delivery still blocks.
+    if (mealOnlyRejection(source,raw)) {sourceOutcomes.push({id:source.id,status:'meal_rejected'});continue;}
     if (source.processing_status!=='staged' || source.validation_result!=='ok'
       || !source.image_r2_key || !['pending','accepted'].includes(source.review_status)) {blocked=true;sourceOutcomes.push({id:source.id,status:'ineligible'});continue;}
     // Same timestamp trust as guarded food publication: finite, not in the

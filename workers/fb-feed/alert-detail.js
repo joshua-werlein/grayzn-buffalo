@@ -160,7 +160,7 @@ export function deliveryAlertDetail(data, outcome, now) {
   const manual=data[5]?.find(setting=>!setting.key || setting.key==='delivery_display')?.value ?? 'auto';
   const setting=['auto','available','unavailable','hidden'].includes(manual)?manual:'invalid';
   const iso=value=>typeof value==='string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value) && Number.isFinite(Date.parse(value)) ? value : '(missing or invalid)';
-  const statuses=new Set(['available','cancelled','ambiguous','none','other_day','pending','ineligible','weekly','retail','withheld']);
+  const statuses=new Set(['available','cancelled','ambiguous','none','other_day','pending','ineligible','weekly','retail','withheld','meal_rejected']);
   const readings=outcome?.sourceOutcomes ?? data[0].filter(s=>{
     const time=Date.parse(s.fb_created_time);
     return Number.isFinite(time) && time<=now && deliveryWindow(new Date(time)).day===w.day;
@@ -185,6 +185,9 @@ export function deliveryAlertDetail(data, outcome, now) {
 // Weekday names, validated dates and fixed text only; no meal or AI text.
 const WEEKLY_REASONS = {
   validation_rejected:'Weekly poster failed validation; no weekday meal was verified',
+  row_facts_differ:'Extracted meal did not match the printed row (for example, a footer note added to the meal); nothing published',
+  row_uncertain:'Extraction marked the meal uncertain; nothing published',
+  row_price:'Meal price was missing, ambiguous or did not match the printed row; nothing published',
   import_failed:'Weekly poster could not be imported',
   retry_exhausted:'Automatic import retries were exhausted',
   ai_budget_exhausted:'The daily AI limit prevented extraction',
@@ -217,7 +220,15 @@ export function weeklyAlertDetail({day, data, sources=[], failures=[], inspectio
       } catch { /* No printed range is guessed. */ }
     }
     const holds = [];
-    for (const f of failures) {
+    const expanded = failures.flatMap(f=>{
+      const rows = f.reason==='validation_rejected' && Array.isArray(f.rowReasons) ? f.rowReasons.filter(r=>Object.hasOwn(WEEKLY_REASONS,r?.reason) && r.reason.startsWith('row_')) : [];
+      if (!rows.length) return [f];
+      const coded = new Set(rows.map(r=>r.day));
+      const rest = [f.day,...(f.days??[])].filter(d=>Number.isInteger(d) && !coded.has(d));
+      return [...[...new Set(rows.map(r=>r.reason))].map(reason=>({category:f.category,reason,days:rows.filter(r=>r.reason===reason).map(r=>r.day)})),
+        ...(rest.length ? [{...f,day:undefined,days:rest}] : [])];
+    });
+    for (const f of expanded) {
       if (!Object.hasOwn(WEEKLY_REASONS,f.reason) || !WEEKLY_CATEGORIES.has(f.category)) continue;
       const days = [...new Set([f.day,...(f.days??[])].filter(d=>Number.isInteger(d) && d>=1 && d<=5))].sort();
       const line = {category:f.category, reason:WEEKLY_REASONS[f.reason], days:days.map(d=>DAY_NAMES[d])};
@@ -425,6 +436,7 @@ export function formatAlertText({day, code, summary, detail, firstSeenMs}) {
       `Delivery expiration: expected ${v.expectedExpiry}; stored ${v.storedExpiry}`);
     if(v.mismatch) lines.push(`Delivery expiration mismatch: ${v.compatible?'recognized legacy deadline; rendering still ends at 1:30 PM Chicago':'unrecognized deadline; automatic rendering fails closed'}.`);
     for(const e of v.evidence) lines.push(`Delivery evidence (${e.status}): ${e.value || '(not available)'}`);
+    if(v.reconciliation==='withheld') lines.push('Delivery withheld: a current poster printed delivery, but another current Facebook source is unresolved, rejected or conflicting. Automation keeps delivery hidden until that source is resolved or staff set the Delivery display.');
     if(v.reconciliation==='expired') lines.push('Delivery window has ended; this snapshot does not establish whether delivery was active earlier.');
   }
   if(d?.wingWednesday) lines.push('','Also affected: Wing Wednesday section',`Wing Wednesday reason: ${d.wingWednesday.reason}`,`Wing Wednesday editor: ${d.wingWednesday.editorUrl}`);

@@ -1,5 +1,5 @@
 import {buildExtractionRequest, buildWeeklyLunchExtractionRequest, buildMexicanNightExtractionRequest,buildReliableExtractionRequest} from './extraction.js';
-import {analyzeDailyEvidence,normalizeEvidenceOffer,factKey,serviceFromEvidence,normalizeWeeklyRange,weeklyEntryEvidence,sameMealFacts,sameMenuItemFacts,hasUnresolvedUncertainty} from './evidence.js';
+import {analyzeDailyEvidence,normalizeEvidenceOffer,factKey,serviceFromEvidence,normalizeWeeklyRange,weeklyEntryEvidence,sameMealFacts,sameMenuItemFacts,hasUnresolvedUncertainty,withoutAbsentPriceNotes} from './evidence.js';
 import {isFullDayClosure} from '../../src/lib/special-closure.js';
 import {hoursEnabled,hoursReplayEnabled,replayHoursPost,runHoursPipeline} from './temporary-hours.js';
 import {HOURS_EXTRACT_DETAIL} from './temporary-hours-store.js';
@@ -610,6 +610,9 @@ function safeAiError(error, env) {
 }
 
 const VALID_SERVICES = new Set(['lunch', 'nightly', 'all-day', 'custom']);
+// A printed poster-wide note that every special includes a drink.
+const WEEKLY_FOOTER_DRINK=/\ball\s+(?:(?:lunch|weekly)\s+)?specials\s+(?:come\s+with|include|includes|served\s+with)\s+(?:a\s+)?(?:fountain\s+|soft\s+)?drink\b/i;
+const TRAILING_DRINK=/\s*,?\s*(?:and|&|\+|plus|with)\s+a\s+(?:fountain\s+|soft\s+)?drink\s*\.?\s*$/i;
 
 export function validateExtraction(extractedJson,reliable=false,window={}) {
   if (!extractedJson) {
@@ -633,9 +636,14 @@ export function validateExtraction(extractedJson,reliable=false,window={}) {
         parsed=normalizeWeeklyRange(parsed);
         const days=parsed.entries.map(e=>e.day_of_week);
         if(days.some(d=>!Number.isInteger(d)||d<1||d>5)||new Set(days).size!==days.length) throw Error('Invalid or duplicate weekly weekday evidence');
+        const footerDrink=WEEKLY_FOOTER_DRINK.test(String(parsed.poster_evidence??''));
         parsed={...parsed,entries:parsed.entries.flatMap(e=>{
           try {
-            if(typeof e.evidence!=='string'||!e.evidence.trim()||hasUnresolvedUncertainty(e)) throw Error('Missing or uncertain weekly meal evidence');
+            if(typeof e.evidence!=='string'||!e.evidence.trim()||hasUnresolvedUncertainty(withoutAbsentPriceNotes(e))) throw Error('Missing or uncertain weekly meal evidence');
+            // December 7: the poster-wide footer ("ALL SPECIALS COME WITH A
+            // DRINK") is not part of a row. Remove only a trailing drink the row's
+            // own evidence does not print; the row must still match exactly.
+            if(footerDrink && typeof e.content==='string' && !/\bdrinks?\b/i.test(e.evidence)) e={...e,content:e.content.replace(TRAILING_DRINK,'')};
             // The row's own weekday label is layout, not meal content.
             const evidence=weeklyEntryEvidence(e.evidence,e.day_of_week);
             const offer=normalizeEvidenceOffer({...e,evidence,service_time:''});

@@ -31,7 +31,11 @@ const events=await readVisibleEvents(env,eventNow);
 // Sections are visible through readPublicSections, which also decides every link
 // to them. The recurring cards stay all week; they link only while visible.
 
-const recurring=[{name:'Lunch Specials',when:'11 AM – 1:30 PM'},{name:'Nightly Specials',when:'5 – 10 PM'},{name:'Friday Fish',when:'Fridays · 5 – 10 PM'},{name:'Happy Hour',when:'Mon–Fri · 5 – 6:30 PM'},{name:'Mexican Night',when:'Every Tuesday • 5–10 PM'},{name:'Wing Wednesday',when:'Every Wednesday • 5–10 PM'}];
+const recurring=[{name:'Lunch Specials',when:'11 AM – 1:30 PM',service:'lunch',time:'11 AM–1:30 PM',days:[1,2,3,4,5]},{name:'Nightly Specials',when:'5 – 10 PM',service:'nightly',time:'5–10 PM',days:[0,1,2,3,4,5,6]},{name:'Friday Fish',when:'Fridays · 5 – 10 PM',service:'nightly',time:'5–10 PM',days:[5]},{name:'Happy Hour',when:'Mon–Fri · 5 – 6:30 PM',service:'custom',time:'5–6:30 PM',days:[1,2,3,4,5]},{name:'Mexican Night',when:'Every Tuesday • 5–10 PM',service:'nightly',time:'5–10 PM',days:[2]},{name:'Wing Wednesday',when:'Every Wednesday • 5–10 PM',service:'nightly',time:'5–10 PM',days:[3]}]
+  // Only today's temporary hours qualify a recurring card; other days keep the regular schedule.
+  .map(item=>({...item,today:item.days.includes(new Date(`${today}T12:00:00Z`).getUTCDay())
+    ? temporaryHours.food(today,{service:item.service,service_time:item.time,label:item.name}) : ''}));
+const todayNote=(name:string)=>recurring.find(item=>item.name===name)?.today ?? '';
 
 // Helpers
 const cardDate = (dateStr: string) => new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',timeZone:'UTC'}).format(new Date(`${dateStr}T12:00:00Z`));
@@ -125,6 +129,7 @@ const PC = ['denim','brick','saddle'] as const;
       <article class="placard placard--mexican" aria-labelledby="mex-title">
         <div class="mex-hd">
           <span class="mex-kicker">Every Tuesday • 5–10 PM</span>
+          {todayNote('Mexican Night') && <span class="mex-kicker mex-kicker--today">Today: {todayNote('Mexican Night')}</span>}
           <h2 id="mex-title" class="mex-title">Mexican Night</h2>
           <span class="mex-rule" aria-hidden="true"/>
         </div>
@@ -139,6 +144,7 @@ const PC = ['denim','brick','saddle'] as const;
       <article class="placard placard--wing" aria-labelledby="wing-title">
         <div class="mex-hd">
           <span class="mex-kicker">{wing?.schedule}</span>
+          {todayNote('Wing Wednesday') && <span class="mex-kicker mex-kicker--today">Today: {todayNote('Wing Wednesday')}</span>}
           <h2 id="wing-title" class="mex-title">{wing?.title}</h2>
           <span class="mex-rule" aria-hidden="true"/>
         </div>
@@ -158,6 +164,7 @@ const PC = ['denim','brick','saddle'] as const;
           <li class="rec-placard">
             <span class="rec-name">{item.name==='Mexican Night' && mexicanNightVisible ? <a href="#mexican-night">{item.name}</a> : item.name==='Wing Wednesday' && wingVisible ? <a href="#wing-wednesday">{item.name}</a> : item.name}</span>
             <span class="rec-when">{item.when}</span>
+            {item.today && <span class="rec-today">Today: {item.today}</span>}
           </li>
         ))}
       </ul>
@@ -380,6 +387,8 @@ const PC = ['denim','brick','saddle'] as const;
 
 /* ── On the Regular ── */
 .recurring-section{margin-top:clamp(22px,3.5vw,38px);padding:0}
+.rec-today{display:block;margin-top:4px;font-weight:700;color:var(--brick);font-size:.85rem}
+.mex-kicker--today{display:block;margin-top:4px}
 .recurring-hd{text-align:center;margin-bottom:18px}
 .recurring-hd .kicker{display:block;color:var(--brick);font-size:.82rem}
 .recurring-title{

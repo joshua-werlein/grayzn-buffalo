@@ -48,6 +48,51 @@ test('December 7 kitchen notice renders on both boards without changing specials
   assert.deepEqual(snapshot(),before);
 });
 
+test('December 7: duplicate closure reposts show one notice and hide unavailable evening offers',async t=>{
+  const beforeClose=new Date('2026-12-07T17:00:00Z');
+  t.mock.timers.enable({apis:['Date'],now:beforeClose});
+  const f=fixture(t);
+  const migration=readFileSync('migrations/0031_temporary_hours.sql','utf8');
+  f.execute({statements:migration.split(';').filter(sql=>sql.trim()).map(sql=>({sql,args:[]}))});
+  f.env.TEMPORARY_HOURS_MODE='ON';
+  const week=s.newWeekFromDefaults(await s.readCollection(f.env,'defaults'));
+  for (const group of week.groups.filter(g=>g.day_of_week===1 && ['lunch','all-day','nightly'].includes(g.service))) {
+    group.slots[0].content='December 7 '+group.service+' fixture $9';
+  }
+  await s.saveCollection(f.env,week,{start:'2026-12-07',end:'2026-12-13'});
+  const close=Date.parse('2026-12-07T22:00:00Z'),expiry=Date.parse('2026-12-08T08:00:00Z');
+  // The December 3 original and the byte-identical December 6 and 7 reposts.
+  for (const [post,posted] of [['583672228384067_1790484622619414','2026-12-03T23:18:50Z'],['583672228384067_1793994688935074','2026-12-06T19:51:57Z'],['583672228384067_1794981982169678','2026-12-07T15:15:26Z']]) {
+    const ms=Date.parse(posted);
+    f.sql("INSERT INTO temporary_hours(id,kind,state,post_id,updated_ms) VALUES(?,'source','ready',?,?)",'post:'+post,post,ms);
+    f.sql("INSERT INTO temporary_hours(id,kind,state,post_id,service_date,scope,action,closes_ms,expires_ms,evidence_ms,updated_ms) VALUES(?,'notice','active',?,'2026-12-07','kitchen','early-close',?,?,?,?)",'notice:'+post,post,close,expiry,ms,ms);
+  }
+  for (const [component,path] of [[homePage,'/'],[publicPage,'/specials']]) {
+    const html=await container.renderToString(component,{request:new Request('http://localhost'+path),locals:{runtime:{env:f.env,now:beforeClose}}});
+    assert.equal(html.split('Kitchen closes at 4 PM').length,2,path+': one banner for three equivalent sources');
+    assert.match(html,/December 7 lunch fixture/i);
+    assert.match(html,/December 7 all-day fixture/i,'all-day stays listed before the close');
+    assert.doesNotMatch(html,/December 7 nightly fixture/i,path+': unavailable evening offers are hidden');
+    assert.match(html,/Unavailable due to temporary hours/);
+    if(path==='/specials') {
+      assert.match(html,/Nightly Specials[\s\S]{0,400}Today: Unavailable due to temporary hours/);
+      assert.doesNotMatch(html,/Happy Hour[\s\S]{0,300}Today:/,'a kitchen closure does not qualify bar service');
+      assert.doesNotMatch(html,/Lunch Specials<\/span>[\s\S]{0,200}Today:/,'lunch is unaffected by a 4 PM close');
+    }
+  }
+});
+
+test('a staff closure entry is not repeated under a temporary-hours notice',async t=>{
+  const group={id:1,label:'Nightly',service:'nightly',service_time:'5–10 PM',enabled:1,day_of_week:1,
+    slots:[{position:1,content:'Closed',price:'',section_link:''}]};
+  const html=await container.renderToString(groupModule.$,{props:{group,temporaryAvailability:'Unavailable due to temporary hours'}});
+  assert.match(html,/Closed/);
+  assert.doesNotMatch(html,/Unavailable due to temporary hours/);
+  const offers=await container.renderToString(groupModule.$,{props:{group:{...group,slots:[{position:1,content:'Steak Night $18',price:'',section_link:''}]},temporaryAvailability:'Unavailable due to temporary hours'}});
+  assert.match(offers,/Unavailable due to temporary hours/);
+  assert.doesNotMatch(offers,/Steak Night/);
+});
+
 test('both public boards show one holiday closure per service without service hours',async t=>{
   t.mock.timers.enable({apis:['Date'],now:new Date('2026-11-23T16:00:00Z')});
   const f=fixture(t);

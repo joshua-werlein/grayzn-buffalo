@@ -269,7 +269,7 @@ test('October 19 weekly shape repair cannot veto the separate daily delivery pos
   assert.deepEqual(f.slots(),before);
 });
 
-for(const kind of ['cancelled','daily conflict','pending','processing','rejected',
+for(const kind of ['cancelled','daily conflict','pending','processing','rejected with delivery wording',
   'unresolved weekly','malformed weekly','hybrid daily','weekly delivery','mismatched shape','staff dismissed'])
   test(`October 19 multi-post scan retains ${kind} protection`,async t=>{
     const f=await october19Scan(t),before=f.slots();
@@ -286,9 +286,59 @@ for(const kind of ['cancelled','daily conflict','pending','processing','rejected
     if(kind==='mismatched shape') raw=structuredClone(f.daily);
     f.sql('UPDATE special_imports SET extracted_json=?,candidate_json=? WHERE id=?',JSON.stringify(raw),JSON.stringify(candidate),f.weeklyImport.id);
     if(['pending','processing'].includes(kind)) f.sql('UPDATE special_imports SET processing_status=? WHERE id=?',kind,f.weeklyImport.id);
-    if(kind==='rejected') f.sql("UPDATE special_imports SET processing_status='failed',validation_result='rejected' WHERE id=?",f.weeklyImport.id);
+    if(kind==='rejected with delivery wording') {
+      raw={...raw,poster_evidence:raw.poster_evidence+' NO DELIVERY THIS WEEK'};
+      f.sql('UPDATE special_imports SET extracted_json=? WHERE id=?',JSON.stringify(raw),f.weeklyImport.id);
+    }
+    if(kind.startsWith('rejected')) f.sql("UPDATE special_imports SET processing_status='failed',validation_result='rejected' WHERE id=?",f.weeklyImport.id);
     if(kind==='staff dismissed') f.sql("UPDATE special_imports SET review_status='dismissed' WHERE id=?",f.weeklyImport.id);
     f.state.now+=60000;
     await reconcileDelivery(f.env,{sourceIds:f.imports().map(i=>i.id),observedAt:new Date(f.state.now).toISOString()});
     assert.equal(f.display(),'hidden');assert.deepEqual(f.slots(),before);assert.equal(f.state.aiCalls,3);
   });
+
+// December 7 (owner-requested change): a weekly poster rejected ONLY for its
+// meals, with no delivery wording, no longer vetoes the separate daily poster's
+// verified delivery. Every other October 19 protection above is unchanged.
+test('December 7: a meal-only weekly rejection no longer vetoes the separate daily delivery poster',async t=>{
+  const f=await october19Scan(t),before=f.slots();
+  // The validator's own meal-only rejection of this reading (an added side on every row).
+  const raw={...f.weekly,entries:f.weekly.entries.map(e=>({...e,content:e.content.replace(' with ',' with Chips and ')}))};
+  const rejected=validateExtraction(JSON.stringify(raw),true,{today:'2026-10-19',weekday:1});
+  assert.equal(rejected.validationResult,'rejected');
+  f.sql("UPDATE special_imports SET processing_status='failed',validation_result='rejected',validation_reason=?,extracted_json=?,candidate_json=NULL WHERE id=?",rejected.validationReason,JSON.stringify(raw),f.weeklyImport.id);
+  f.state.now+=60000;
+  const outcome=await reconcileDelivery(f.env,{sourceIds:f.imports().map(i=>i.id),observedAt:new Date(f.state.now).toISOString()});
+  assert.equal(outcome.status,'published');
+  assert.deepEqual(outcome.sourceOutcomes.map(o=>o.status).sort(),['available','meal_rejected']);
+  assert.equal(f.display(),'available');assert.deepEqual(f.slots(),before);assert.equal(f.state.aiCalls,3);
+});
+
+// Independent review (December 7) reproductions, now permanent: a rejection is
+// neutral only with positive evidence that it concerned meals alone.
+async function rejectWeekly(f,raw) {
+  const rejected=validateExtraction(JSON.stringify(raw),true,{today:'2026-10-19',weekday:1});
+  assert.equal(rejected.validationResult,'rejected');
+  f.sql("UPDATE special_imports SET processing_status='failed',validation_result='rejected',validation_reason=?,extracted_json=?,candidate_json=NULL WHERE id=?",rejected.validationReason,JSON.stringify(raw),f.weeklyImport.id);
+  f.state.now+=60000;
+  return reconcileDelivery(f.env,{sourceIds:f.imports().map(i=>i.id),observedAt:new Date(f.state.now).toISOString()});
+}
+test('independent review: rejected malformed weekly evidence preserves October 19 fail-closed protection',async t=>{
+  const f=await october19Scan(t),before=f.slots();
+  const outcome=await rejectWeekly(f,{...f.weekly,entries:[]});
+  assert.equal(f.display(),'hidden','a rejected malformed shape is not verified meal-only evidence');
+  assert.ok(outcome.sourceOutcomes.some(o=>o.status==='ineligible'));assert.deepEqual(f.slots(),before);
+});
+test('independent review: rejected blurry delivery wording still fails closed',async t=>{
+  const f=await october19Scan(t);
+  await rejectWeekly(f,{...f.weekly,entries:f.weekly.entries.map(e=>({...e,uncertainties:['Delivery text is blurry']}))});
+  assert.equal(f.display(),'hidden','blurry delivery evidence is not a meal-only failure');
+});
+test('December 7: an unexplained row uncertainty or a qualified delivery footer still fails closed',async t=>{
+  for (const raw of [w=>({...w,entries:w.entries.map(e=>({...e,uncertainties:['Bottom of poster cut off']}))}),
+    w=>({...w,poster_evidence:w.poster_evidence+' DELIVERY AVAILABLE 11-1:30 WEATHER PERMITTING',entries:w.entries.map(e=>({...e,content:e.content+' and Chips'}))})]) {
+    const f=await october19Scan(t);
+    await rejectWeekly(f,raw(f.weekly));
+    assert.equal(f.display(),'hidden');
+  }
+});
