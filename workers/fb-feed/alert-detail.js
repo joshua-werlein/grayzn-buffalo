@@ -174,9 +174,14 @@ export function deliveryAlertDetail(data, outcome, now) {
     } catch { /* Missing evidence is never guessed. */ }
     return {status:s.status==='not_reassessed'?'extracted; not reassessed outside delivery window':statuses.has(s.status)?s.status:'unknown',value};
   });
+  // December 12: automatic delivery is scheduled Monday–Friday only. A weekend
+  // has no window and no expected expiration; a weekday after 1:30 PM has ended.
+  // Diagnostic wording only: activation and expiry are decided in delivery.js.
+  const scheduled=w.weekday>=1 && w.weekday<=5;
   return {setting,visibility:resolveDeliveryDisplay(manual,saved,new Date(now)),checkedAt:new Date(now).toISOString(),
     reconciliation:['expected','pending','withheld','hidden','expired','failed'].includes(outcome?.status)?outcome.status:'unknown',
-    expectedExpiry:w.expiresAt,storedExpiry:iso(saved?.expires_at),
+    scheduled,windowEnded:scheduled && !w.open,
+    expectedExpiry:scheduled?w.expiresAt:null,storedExpiry:iso(saved?.expires_at),
     mismatch:!!saved && saved.day===w.day && saved.expires_at!==w.expiresAt,
     compatible:!!saved && compatibleDeliveryExpiration(saved.expires_at,w),evidence};
 }
@@ -433,11 +438,19 @@ export function formatAlertText({day, code, summary, detail, firstSeenMs}) {
     const v=d.delivery;
     lines.push('',`Delivery setting: ${v.setting}; reconciliation: ${v.reconciliation}`,
       `Delivery visibility at ${v.checkedAt}: ${v.visibility}`,
-      `Delivery expiration: expected ${v.expectedExpiry}; stored ${v.storedExpiry}`);
+      v.scheduled===false
+        ? `Delivery expiration: none expected (no automatic delivery scheduled today); stored ${v.storedExpiry}`
+        : `Delivery expiration: expected ${v.expectedExpiry}; stored ${v.storedExpiry}`);
     if(v.mismatch) lines.push(`Delivery expiration mismatch: ${v.compatible?'recognized legacy deadline; rendering still ends at 1:30 PM Chicago':'unrecognized deadline; automatic rendering fails closed'}.`);
     for(const e of v.evidence) lines.push(`Delivery evidence (${e.status}): ${e.value || '(not available)'}`);
     if(v.reconciliation==='withheld') lines.push('Delivery withheld: a current poster printed delivery, but another current Facebook source is unresolved, rejected or conflicting. Automation keeps delivery hidden until that source is resolved or staff set the Delivery display.');
-    if(v.reconciliation==='expired') lines.push('Delivery window has ended; this snapshot does not establish whether delivery was active earlier.');
+    // Details stored before December 12 lack `scheduled` and keep the earlier sentence.
+    // A manual Delivery display on a weekend is named, so it is not mistaken for no delivery.
+    if(v.reconciliation==='expired') lines.push(v.scheduled===false ? (['available','unavailable','hidden'].includes(v.setting)
+        ? `No automatic delivery is scheduled today; the Delivery display is set manually to ${v.setting}.`
+        : 'No delivery service scheduled today.')
+      : v.windowEnded===true ? 'Delivery window ended at 1:30 PM; this snapshot does not establish whether delivery was active earlier.'
+      : 'Delivery window has ended; this snapshot does not establish whether delivery was active earlier.');
   }
   if(d?.wingWednesday) lines.push('','Also affected: Wing Wednesday section',`Wing Wednesday reason: ${d.wingWednesday.reason}`,`Wing Wednesday editor: ${d.wingWednesday.editorUrl}`);
   lines.push('', `Automatic retry: ${RETRY[code] ?? 'none pending'}`);
