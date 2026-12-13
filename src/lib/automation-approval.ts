@@ -1,6 +1,6 @@
 import {chicagoCalendarDate,calendarDayOfWeek,mondayForIsoDate} from './weekly-specials';
 import {readCollection,displayedSpecial,specialInputCount,validateCollection,SpecialConflict} from './specials-store';
-import {parseReviewEvidence} from './automation-review';
+import {isSectionImport,parseReviewEvidence} from './automation-review';
 import {normalizeMexicanPrices,composeMexicanItem} from './mexican-item.js';
 import {normalizeMenuCase} from './text-case.js';
 import {isSoupGroup,standaloneSoup} from './daily-soup.js';
@@ -60,6 +60,8 @@ export async function approvalModel(env: any,importId: string,day: string,now=ne
   const cached: any=context?.sources.get(importId);
   const source=context?cached?.row:await env.DB.prepare('SELECT * FROM special_imports WHERE id=?1').bind(importId).first();
   if(!source || !['staged','failed'].includes(source.processing_status) || !['pending','accepted','edited'].includes(source.review_status)) throw Error('This import is not available for approval.');
+  // Keep the existing form limited to legacy imports, including direct POSTs.
+  if(isSectionImport(source)) throw Error('Section evidence is read-only here. Use the Specials editor for corrections.');
   const created=new Date(source.fb_created_time);
   if(!Number.isFinite(created.getTime()) || created>now || chicagoCalendarDate(created)!==day || !source.image_r2_key) throw Error('This import does not have current source evidence.');
   if(context?cached.superseded:await env.DB.prepare('SELECT 1 FROM special_imports WHERE fb_post_id=?1 AND rowid>(SELECT rowid FROM special_imports WHERE id=?2) LIMIT 1').bind(source.fb_post_id,source.id).first()) throw Error('A newer reading exists. Reload its review entry.');

@@ -26,8 +26,9 @@ const approvalPanels=new Map<string,any>(),approvalErrors=new Map<string,string>
 let approvalContext: Awaited<ReturnType<typeof approvalPageContext>>|undefined;
 // Dismissed posts leave the staff list; they stay viewable and restorable below.
 const active=review?.history.filter(item=>!item.dismissed) ?? [],dismissed=review?.history.filter(item=>item.dismissed) ?? [];
-if(review && today) try {approvalContext=await approvalPageContext(env,active.map((i: {id: string})=>i.id),date);} catch { /* Per-entry errors stay explicit below. */ }
-if(review && today) for(const item of active) {
+const legacy=active.filter(item=>!item.sectionImport);
+if(review && today && legacy.length) try {approvalContext=await approvalPageContext(env,legacy.map((item: {id: string})=>item.id),date);} catch { /* Per-entry errors stay explicit below. */ }
+if(review && today) for(const item of legacy) {
   if (item.scope==='Special Event' || item.scope==='Gift card promotion') continue;
   try {if(!approvalContext)throw Error('Approval is temporarily unavailable. Reload before publishing.');approvalPanels.set(item.id,await approvalModel(env,item.id,date,now,approvalContext));}
   catch(error) {approvalErrors.set(item.id,error instanceof Error && !/SQL|D1_|database|no such|sqlite/i.test(error.message)?error.message:'Approval is temporarily unavailable. The Specials editor is still available.');}
@@ -58,9 +59,10 @@ const eventDisplay=review && today ? await eventDisplaySupported(env) : false;
 
   <div class="review-panel how-to">
     <h3>What to do</h3>
+    <p>Verified Facebook specials publish automatically. Use these tools only when a post needs attention.</p>
     <ol>
       <li>Look for posts marked <span class="badge review">Needs Review</span> or <span class="badge failed">Failed</span>.</li>
-      <li>Choose <strong>Review Specials</strong>, fix any wording, and check each special is going to the right spot.</li>
+      <li>When available, choose <strong>Review Specials</strong>, fix any wording, and check each special is going to the right spot.</li>
       <li>Choose <strong>Review changes</strong>, then <strong>Approve &amp; Publish</strong>.</li>
       <li>When automation recognizes a holiday, game day or other one-time promotion, the post shows <strong>Publish as a Special Event</strong> first. Check it and publish it there. It does not use a Lunch, All Day, Nightly or Soup spot.</li>
     </ol>
@@ -106,13 +108,13 @@ const eventDisplay=review && today ? await eventDisplaySupported(env) : false;
             <span class={`badge ${badge.tone}`}>{badge.label}</span>
           </div>
           {attention ? <>
-            <p class="help">{badge.help}</p>
+            <p class="help">{item.sectionImport ? 'Check the Facebook post before making any corrections in the Specials editor.' : badge.help}</p>
             {!dailyDone && <p class="why"><strong>Why:</strong> {item.reason}</p>}
             {(()=>{
-              const option=dailyDone ? null : item.eventOption;
+              const option=dailyDone || item.sectionImport ? null : item.eventOption;
               const daily=dailyDone ? offers : canApprove ? <AutomationApproval model={approvalPanels.get(item.id)}/> : <>
                 {offers}
-                <p class="next-step">{today ? 'This post can’t be approved here.' : 'Past posts can’t be approved here.'} Fix this day in the Specials editor.</p>
+                {!item.sectionImport && <p class="next-step">{today ? 'This post can’t be approved here.' : 'Past posts can’t be approved here.'} Fix this day in the Specials editor.</p>}
                 <a class="btn btn-primary" href={item.editor}>Fix in Specials editor</a>
               </>;
               if(!option) return daily;
@@ -150,6 +152,7 @@ const eventDisplay=review && today ? await eventDisplaySupported(env) : false;
             <summary>Troubleshooting details</summary>
             <dl>
               <dt>Automation status</dt><dd>{item.status}</dd>
+              {item.sectionReceipt && <><dt>Section evidence receipt</dt><dd><code>{item.sectionReceipt.slice(0,16)}</code></dd></>}
               {!attention && <><dt>Notes</dt><dd>{item.reason}</dd></>}
               {approvalErrors.has(item.id) && <><dt>Approval</dt><dd>{approvalErrors.get(item.id)}</dd></>}
               <dt>Facebook post ID</dt><dd>{item.source}</dd>

@@ -1,5 +1,11 @@
 # Grayz'n Buffalo project status
 
+## December 13, 2026 · staged reader preparation
+
+The released kitchen and delivery site and Special Events feed remain the baseline. The compatible Approach C foundation is a local candidate. The writer, collection, shadow and publication controls remain off. See the [staged operating guide](approach-c.md) and private release tracker for the next gates.
+
+### Earlier checkpoint
+
 ## December 6 security remediation · awaiting owner review
 
 Astro 7.4.14, Vite 8.4.1, patched undici and ws, refused `/_image` endpoint, and bounded staff food-photo and saved-week pickers. Implemented and tested locally, uncommitted on `main` at `82267de`, not released. Checkpoint, evidence, release and rollback: [security-remediation-2026-12-06.md](security-remediation-2026-12-06.md).

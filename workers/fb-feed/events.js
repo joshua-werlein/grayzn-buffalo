@@ -317,6 +317,8 @@ export function routeStoredSources(rows,{today,canonicalize}) {
     catch { return held ?? {route:'regular'}; }
     const created=Date.parse(row.fb_created_time);
     if (!Number.isFinite(created) || chicagoDateOf(created)!==today) return held ?? {route:'regular'};
+    if(row.processing_status==='failed' && String(row.classification_reason??'').startsWith('section-proof/'))
+      return {route:'conflict',publish:false,eventOnly:candidate?.held_event===true,reason:row.validation_reason};
     const routing=routeEventSource({candidate,caption:row.caption ?? '',postDate:today,canonicalize});
     if (held) return {...held,retail:routing.retail,eventOnly:routing.route==='event'};
     if (routing.retail && created>Date.now()) return {route:'retail',retail:true};

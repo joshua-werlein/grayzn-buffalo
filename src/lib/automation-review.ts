@@ -45,6 +45,14 @@ export function parseReviewEvidence(value: unknown): any {
   try { const parsed = JSON.parse(value.replace(/^```(?:json)?\s*|\s*```$/g, '')); return parsed && typeof parsed === 'object' ? parsed : null; }
   catch { return null; }
 }
+
+// A pin or either stored projection identifies a section import, even if
+// the other copy is missing or malformed. Never offer it to the legacy form.
+export function isSectionImport(source: any): boolean {
+  return String(source.classification_reason ?? '').startsWith('section-proof/')
+    || [source.extracted_json,source.candidate_json].some(value =>
+      Object.prototype.hasOwnProperty.call(parseReviewEvidence(value) ?? {},'section_proof'));
+}
 export function facebookLink(value: unknown): string | null {
   try {
     const url = new URL(String(value));
@@ -102,7 +110,7 @@ const NEEDS_REVIEW: Record<string,string>={
   'Held':'Automation did not publish this post. Check it against Facebook and approve it, or fix the day in the editor.',
 };
 export function statusBadge(status: string) {
-  if(status==='Staff Approved') return {label:'Staff Approved',tone:'approved',help:'Staff checked and published this post. Automation won’t change these specials.'};
+  if(status==='Staff Approved') return {label:'Staff Approved',tone:'approved',help:'Staff checked and published this post. Only a newer verified Facebook update can replace these values automatically.'};
   if(status==='Published') return {label:'Published',tone:'published',help:'Automation published this post to the website. No action needed.'};
   if(status==='Failed') return {label:'Failed',tone:'failed',help:'Automation could not read or publish this post. Check it against Facebook and fix the specials if needed.'};
   if(status==='No Specials') return {label:'No Specials',tone:'neutral',help:'This post has no specials (for example a closure, greeting or announcement). Nothing to publish and no action needed.'};
@@ -139,12 +147,12 @@ export function extractedForDay(source: any, day: string, week: any) {
       return {values: weekly.entries.filter((e: any) => e.day_of_week === calendarDayOfWeek(day)).map((e: any) => reviewText(e.content)), scope: 'Weekly Lunch', relevant: true};
     } catch { return {values: [], scope: 'Malformed weekly extraction', relevant: true}; }
   }
-  if (raw.type === 'mexican-night') return {values: Array.isArray(raw.groups) ? raw.groups.slice(0,12).flatMap((g: any) => Array.isArray(g?.items) ? g.items.slice(0,4).map((i: any) => reviewText([i?.title,i?.description].filter(v => typeof v === 'string').join(' '))) : []) : [], scope: 'Mexican Night', relevant: sourceDate(source.fb_created_time) === day};
+  if (raw.type === 'mexican-night') return {values: Array.isArray(raw.groups) ? raw.groups.slice(0,12).flatMap((g: any) => Array.isArray(g?.items) ? g.items.slice(0,4).map((i: any) => reviewText([i?.title,i?.description].filter(v => typeof v === 'string').join(' '),300)) : []) : [], scope: 'Mexican Night', relevant: sourceDate(source.fb_created_time) === day};
   const values = Array.isArray(raw.offers) ? raw.offers.slice(0,20).map((o: any) => reviewText(o?.content))
     : Array.isArray(raw) ? raw.slice(0,12).filter((g: any) => g?.day_of_week === calendarDayOfWeek(day)).flatMap((g: any) => Array.isArray(g.items) ? g.items.slice(0,4).map((i: any) => reviewText([i?.content,i?.price].filter(v => typeof v === 'string').join(' '))) : []) : [];
   let scope='Daily specials';
   const retail=retailPromotionCue(raw);
-  if (retail || source.validation_reason===IMAGE_VERIFICATION_CONFLICT) {
+  if (retail || raw?.section_proof || source.validation_reason===IMAGE_VERIFICATION_CONFLICT) {
     const date=sourceDate(source.fb_created_time);
     const route=date && routeEventSource({candidate:raw,caption:source.caption,postDate:date,canonicalize:canonicalizeSlotContent});
     if (route && route.route==='event') scope='Special Event';
@@ -261,7 +269,7 @@ export async function readAutomationReview(env: any, day: string, now = new Date
       : !g.enabled ? 'Saved but hidden' : !publicGroups.some(p=>p.id===g.id) ? 'Saved but not shown (empty or a duplicate)'
       : day < chicagoCalendarDate(now) ? 'Past date — no longer on the specials board'
       : 'Shown on the specials board',
-    slots:g.slots.filter((s: any)=>(s.content??'').trim() || s.price).map((s: any)=>({position:s.position,value:reviewText(displayedSpecial(s)),visibility:g.collection_id==='mexican-night' ? (g.enabled===1 && mexicanNightDetailVisible(collections[0]?.updated_at,now)?'Shown in the current Mexican Night window':'Saved — not shown right now') : day<chicagoCalendarDate(now)?'Past date — not shown':publicGroups.some(p=>p.id===g.id && p.slots.some(v=>v.position===s.position))?'Shown on the specials board':'Saved but not shown (hidden or a duplicate)',owner:s.origin==='automation'?'Automation':s.manual_locked===1?'Staff corrected':s.origin==='manual'?'Recurring default':'Older saved value',protection:protectedValue(s)}))}));
+    slots:g.slots.filter((s: any)=>(s.content??'').trim() || s.price).map((s: any)=>({position:s.position,value:reviewText(displayedSpecial(s),300),visibility:g.collection_id==='mexican-night' ? (g.enabled===1 && mexicanNightDetailVisible(collections[0]?.updated_at,now)?'Shown in the current Mexican Night window':'Saved — not shown right now') : day<chicagoCalendarDate(now)?'Past date — not shown':publicGroups.some(p=>p.id===g.id && p.slots.some(v=>v.position===s.position))?'Shown on the specials board':'Saved but not shown (hidden or a duplicate)',owner:s.origin==='automation'?'Automation':s.manual_locked===1?'Staff corrected':s.origin==='manual'?'Recurring default':'Older saved value',protection:protectedValue(s)}))}));
   let specialEvents: any[] = [], eventsUnavailable = false;
   try {
     // This day's events, and any event linked to one of this day's posts (a staff
@@ -292,7 +300,10 @@ export async function readAutomationReview(env: any, day: string, now = new Date
     const website=extracted.scope==='Mexican Night' ? currentGroups.filter((g: any)=>g.collection_id==='mexican-night')
       : currentGroups.filter((g: any)=>g.collection_id===week?.collection_id && (extracted.scope!=='Weekly Lunch' || g.service==='lunch'));
     const current = linkedEvents.length ? linkedEvents.flatMap(e=>e.values) : retail ? [] : website.flatMap((g: any)=>g.slots.map((s: any)=>s.value));
-    return {id:source.id,source:reviewText(source.fb_post_id,90),created:reviewTimestamp(source.fb_created_time),fetched:reviewTimestamp(source.fetched_at),processed:reviewTimestamp(source.processed_at),link:facebookLink(source.permalink_url),reviewStatus:source.review_status,dismissed:source.review_status==='dismissed',...extracted,...outcome,
+    const receipt=parseReviewEvidence(source.extracted_json)?.section_proof;
+    const sectionReceipt=String(source.classification_reason??'').startsWith('section-proof/compact-2|') && typeof receipt==='string' && /^[a-f0-9]{64}$/.test(receipt) ? receipt : null;
+    const sectionImport=isSectionImport(source);
+    return {sectionImport,sectionReceipt,id:source.id,source:reviewText(source.fb_post_id,90),created:reviewTimestamp(source.fb_created_time),fetched:reviewTimestamp(source.fetched_at),processed:reviewTimestamp(source.processed_at),link:facebookLink(source.permalink_url),reviewStatus:source.review_status,dismissed:source.review_status==='dismissed',...extracted,...outcome,
       specialEvent:event?{title:event.title,date:event.event_date}:null,
       eventOption:linkedEvents.every(e=>e.status==='review' && e.origin==='automation') && day===chicagoCalendarDate(now) && ['Daily specials','Special Event'].includes(extracted.scope)
         ? eventOptionFor(source,day,extracted.values.some((value: string)=>current.some((v: string)=>factKey(v)===factKey(value))),audit) : null,

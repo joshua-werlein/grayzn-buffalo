@@ -1,5 +1,11 @@
 # Facebook automation reliability: handoff
 
+## December 13, 2026 · staged reader preparation
+
+Follow the [staged runbook](approach-c.md) and current private release handoff. The earlier supervised release below is historical. No Approach C activation has been approved.
+
+### Earlier checkpoint
+
 Updated: 2026-10-12, after the final 2-call validation.
 **Ready for a supervised, Worker-only production deployment, pending your approval.** All seven evaluated posters now produce the intended publication from ACTUAL Workers AI outputs, end to end through the guarded publisher, including the weekly-only and Mexican-only rereads (confirmed with the final two authorized calls). Conditions and caveats are in Deployment requirements and Remaining limitations.
 Nothing has been committed, pushed, deployed or written to production D1/R2. No migration is needed. Evaluation report: [`docs/facebook-contract2-image-eval.md`](facebook-contract2-image-eval.md).

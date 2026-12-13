@@ -4,7 +4,7 @@ export const accessoryGroup = label => /\b(?:add[\s-]*ons?|substitutions?|substi
 export const promotionalHeading = text => /\bmexican\s+night\b|\btonight\s*@|\bevery\s+tuesday\b/i.test(text);
 // Identity excludes only price/size presentation, never dish words or quantities.
 export function mexicanItemKey(title) {
-  return normalizeMexicanPrices(title).split(/\$|\||[.…‥⋯]/)[0]
+  return normalizeMexicanPrices(title).replace(/\b\d{3,}\s*(?:¢|cents?\b|c\b)/gi,'$').split(/\$|\||[.…‥⋯]/)[0]
     .replace(/\b(?:large|small|medium|mini)\s*$/i,'')
     .normalize('NFKC').toLowerCase().replace(/&/g,'and').replace(/[^a-z0-9]+/g,' ').trim();
 }
@@ -17,7 +17,7 @@ export function scheduleKey(text) {
 
 // Incoming entries are patches. Omission never means deletion, including within
 // an accessory group. Ambiguous identities stop the whole collection write.
-export function mergeMexicanMenu(incoming, baseline) {
+export function mergeMexicanMenu(incoming, baseline, completeRows=false) {
   const previous=new Map();
   for(const group of baseline) for(const item of group.items) {
     const key=mexicanItemKey(item.title);
@@ -29,7 +29,9 @@ export function mergeMexicanMenu(incoming, baseline) {
     const key=mexicanItemKey(item.title);
     if(!key || seen.has(key)) throw Error('Duplicate Mexican Night item');
     seen.add(key);
-    const old=previous.get(key);
+    // A complete structured row replaces a matched item, including a
+    // confirmed absence. Preserve omitted items in their own groups.
+    const old=completeRows ? undefined : previous.get(key);
     let title=item.title;
     if(old && !/\$|\d\s*(?:cents?|¢)\b/i.test(normalizeMexicanPrices(title))) title=old.title;
     const sizes=old?.title.match(/\b(?:large|small|medium|mini)\b/gi) ?? [];

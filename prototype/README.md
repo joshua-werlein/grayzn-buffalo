@@ -1,0 +1,11 @@
+# Section evidence and offline verification
+
+The Worker imports the portable contract, wire decoder, validation, decision and digest modules here. The provider writer is inactive unless the application selects the exact section-proof/compact-2 pin with evidence 2 and parser 19. Do not enable it in production. Apply the additive 0032 migration before writing any structured source. After writing, retain the new readers even if switching the writer back to legacy. Existing import identity and AI reservation fences still apply.
+
+The fixture encoder is an offline test tool. The model must produce this format directly. Templates reference headings and repeated nonmonetary text. Prices stay at each occurrence, with explicit shared notice coverage. A repeated comma list or modifier dictionary uses case-sensitive letters scoped to one pattern. Unknown symbols, omitted bindings and unresolved ownership cannot authorize publication. Original readings and decision hashes use an append-only ledger, with compatible application projections in existing review fields. Review event receipts record which slots actually changed.
+
+Run from the checkout root under Node 24. Set FROZEN_ROOT to the supplied private review directory containing Case-register.md and phase01/Trace.jsonl. Set ARCHIVE_ROOT to the December 12 audit directory containing evidence and price-ownership. Missing data or checksum mismatch fails the corresponding test.
+
+Run node --test prototype/*.test.mjs and node --test prototype/parity.mjs. The parity set overlaps the matrix. Use node prototype/wire-capacity.mjs for sizes and python -I -B prototype/wire-tokens.py with the pinned local tokenizer directory for completion measurements. Run the Worker tests from this checkout. Build the site before running the compiled route tests in tests/. Keep audit logs and private fixtures outside version control.
+
+No live inference is part of these tests. Neither matching deterministic readings nor offline token counts establish image accuracy or provider schema support. There is no item-level inference, automatic limit escalation, evidence truncation or unverified section joining. An incomplete or over-limit reading is held. A full second verification of multiple independent image portions would exceed the current call ceiling.

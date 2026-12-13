@@ -1,3 +1,5 @@
+import {verifySources,verifiedSections} from './section-reader.js';
+import {structured,written,weeklyWrites} from './section-ledger.js';
 import {mergeMexicanMenu, storedMexicanGroups, accessoryGroup, scheduleKey} from './mexican-menu.js';
 import {protectedMexicanSlots,staffOwnedSectionSlot,sqlTime} from './mexican-night-defaults.js';
 import {automaticWeekRange} from './auto-week.js';
@@ -66,6 +68,7 @@ export async function reconcileToday(env,{sourceIds,today,weekday,inspectOnly=fa
   // Publication below fails closed if any source timestamp is ineligible.
   // Whole-poster special events (SPECIAL_EVENTS_MODE=AUTO) belong to the
   // event reconciler. They never block, join or alert on the daily specials.
+  const proven=await verifySources(env,storedSources);
   const events=await eventSourceIndexes(env,storedSources,today);
   const eventSourceIds=storedSources.filter((_,i)=>events.has(i)).map(s=>s.id);
   const sources=storedSources.filter((_,i)=>!events.has(i));
@@ -111,6 +114,10 @@ export async function reconcileToday(env,{sourceIds,today,weekday,inspectOnly=fa
     if(s.validation_reason===MEXICAN_NIGHT_SHAPE_ERROR) return {type:'mexican-night'};
     const json=s.processing_status==='failed' ? s.extracted_json : s.candidate_json;
     try {
+      if(structured(s) && s.processing_status==='failed'){
+        const held=JSON.parse(json).held_menu;
+        if(held)return {type:held==='weekly'?'weekly-lunch':'mexican-night'};
+      }
       const candidate=staffConfirmedCandidate(JSON.parse(json.replace(/^```(?:json)?\n?|\n?```$/gm,'').trim()),approvalEvents(staffEvents.filter(e=>e.import_id===s.id)),groups,slots);
       // Raw failed contract-2 readings have no candidate version marker. Route
       // them through the same current fidelity checks as staged evidence.
@@ -125,7 +132,7 @@ export async function reconcileToday(env,{sourceIds,today,weekday,inspectOnly=fa
   }));
   const postTimes=await verifiedPostTimes(env,sources);
   const {targets:proposedTargets,rejectedSources:rejected,unresolvedTargets=[],excludedSources=[],offeredBy,preservesPublication}=reconcilePosterEvidence(candidates,weekday,existing,
-    {today,slotLayout,verifiedSameDaySources,sourceTimes:sources.map(s=>postTimes.get(s.id)),sourceCaptions:sources.map(s=>s.caption)});
+    {today,slotLayout,verifiedSameDaySources,sectionResults:sources.map(s=>proven.get(s.id)?.packet.result),sourceTimes:sources.map(s=>postTimes.get(s.id)),sourceCaptions:sources.map(s=>s.caption)});
   // The newest post printing this offer. With no per-offer record, the oldest source.
   const postedAt=(service,content)=>{
     const indexes=offeredBy?.(service,content);
@@ -264,7 +271,7 @@ export async function reconcileToday(env,{sourceIds,today,weekday,inspectOnly=fa
   }
   // Published meals with no printed price: the plan reproduces these on every
   // scan, so the alert needs no separate record. Soup is never priced.
-  const pricelessOffers=targets.flatMap(t=>t.role==='soup'?[]:t.items.filter(item=>!hasPrintedPrice(item.content)).map(item=>({service:t.service,position:item.position,source_ids:postedAt(t.service,item.content).ids})))
+  const pricelessOffers=targets.flatMap(t=>t.role==='soup'?[]:t.items.filter(item=>!hasPrintedPrice(item.content) && !/\d\s*(?:¢|c\b|cents?\b)/iu.test(item.content)).map(item=>({service:t.service,position:item.position,source_ids:postedAt(t.service,item.content).ids})))
     .filter(p=>!staleSlots.has(`${p.service}:${p.position}`) && !blocked.some(b=>b.service===p.service && b.position===p.position));
   const conflictDetail=blocked.length || rejectedSources.length
     ? `GUARDED_AUTO_CONFLICT: ${today}; blocked proposals: ${JSON.stringify(blocked)}${rejectedSources.length ? `; rejected sources: ${JSON.stringify(rejectedSources)}` : ''}` : null;
@@ -367,7 +374,11 @@ export async function reconcileToday(env,{sourceIds,today,weekday,inspectOnly=fa
       WHERE group_id=?4 AND position=?5 AND ${gate}`,week.collection_id,token,r.content,r.group_id,r.position)),
     ...(rows.length ? [prepare(`UPDATE weekly_specials SET updated_at=CURRENT_TIMESTAMP WHERE id=?3 AND ${gate}`,week.collection_id,token,week.id)] : []),
     // Evidence remains staged and reusable even after a partial publication.
-    ...dailySources.map(s=>prepare(`INSERT INTO special_import_events(import_id,event_type,detail) SELECT ?3,'review',?4 WHERE ${gate}`,week.collection_id,token,s.id,detail)),
+    ...dailySources.map(s=>prepare(`INSERT INTO special_import_events(import_id,event_type,detail) SELECT ?3,'review',?4 WHERE ${gate}`,week.collection_id,token,s.id,
+      detail+written(s,week.collection_id,week.revision+1,rows.flatMap(r=>{
+        const service=groups.find(g=>g.id===r.group_id)?.service??'custom';
+        return postedAt(service,r.content).ids.includes(s.id)?[[r.group_id,r.position,weekday,service,r.content]]:[];
+      })))),
     ...(conflictDetail ? dailySources.map(s=>prepare(`INSERT INTO special_import_events(import_id,event_type,detail) SELECT ?3,'review',?4 WHERE ${gate}`,week.collection_id,token,s.id,conflictDetail)) : []),
     prepare('SELECT id FROM special_collections WHERE id=?1 AND mutation_token=?2',week.collection_id,token),
   ]);
@@ -510,7 +521,7 @@ async function applyWeeklyLunch(env, source, evidence, week, today,dependencies=
     const dest = lunchGroups[0];
     const slot = slots.find(s => s.group_id === dest.id && s.position === 1);
     if (!slot) { hold(entry, 'missing_destination'); continue; }
-    const canonicalContent = canonicalizeSlotContent(entry.content, entry.day_of_week, 'lunch');
+    const canonicalContent = structured(source) ? entry.content : canonicalizeSlotContent(entry.content, entry.day_of_week, 'lunch');
     // An untouched automation value is the same poster row read without its
     // shared heading price; adding that price is the only permitted upgrade.
     const priceUpgrade = typeof entry.base_content === 'string' && slot.origin === 'automation' && slot.manual_locked === 0
@@ -525,7 +536,8 @@ async function applyWeeklyLunch(env, source, evidence, week, today,dependencies=
       // deleted/superseded weekly poster wrote. A daily poster's value, or one of
       // unknown weekly provenance, is never replaced by a weekly poster.
       if (slot.content !== canonicalContent && !protectedDays.has(entry.day_of_week)
-          && replaceable?.get(entry.day_of_week)?.has(canonicalizeSlotContent(slot.content, entry.day_of_week, 'lunch'))) {
+          && (replaceable?.get(entry.day_of_week)?.has(slot.content) ||
+            !structured(source)&&replaceable?.get(entry.day_of_week)?.has(canonicalizeSlotContent(slot.content, entry.day_of_week, 'lunch')))) {
         // The newest poster controls, even without a price; staff are notified.
         rows.push({group_id: dest.id, position: 1, content: canonicalContent, old: slot, replaced: true,
           priceRemoved: hasPrintedPrice(slot.content) && !hasPrintedPrice(canonicalContent)});
@@ -587,7 +599,11 @@ async function applyWeeklyLunch(env, source, evidence, week, today,dependencies=
     ...rows.map(r => prepare(`UPDATE special_slots SET content=?3,price='',section_link='',origin='automation',manual_locked=0,last_auto_value=?3,manual_edited_at=NULL
       WHERE group_id=?4 AND position=?5 AND ${gate}`, week.collection_id, token, r.content, r.group_id, r.position)),
     prepare(`UPDATE weekly_specials SET updated_at=CURRENT_TIMESTAMP WHERE id=?3 AND ${gate}`, week.collection_id, token, week.id),
-    prepare(`INSERT INTO special_import_events(import_id,event_type,detail) SELECT ?3,'review',?4 WHERE ${gate}`, week.collection_id, token, source.id, detail),
+    prepare(`INSERT INTO special_import_events(import_id,event_type,detail) SELECT ?3,'review',?4 WHERE ${gate}`, week.collection_id, token, source.id,
+      detail+written(source,week.collection_id,week.revision+1,rows.map(r=>{
+        const g=groups.find(g=>g.id===r.group_id);
+        return [r.group_id,r.position,g.day_of_week,g.service,r.content];
+      }))),
     prepare('SELECT id FROM special_collections WHERE id=?1 AND mutation_token=?2', week.collection_id, token),
   ]);
   return results.at(-1)?.results?.length ? {written: true, reason: detail} : stage('Concurrent change; nothing written');
@@ -630,22 +646,70 @@ export function weeklyLunchAlertTargets(env, sources, today) {
 
 // Slot values that earlier weekly posters actually wrote for this week (audited
 // GUARDED_WEEKLY_LUNCH writes), by weekday. Used only as replacement provenance.
+async function* weeklyHistory(db) {
+  // Keep reads small even when older imports retain long raw transcriptions.
+  // Page newest to oldest so newly inserted IDs cannot shift later pages.
+  let cursor = null;
+  for (;;) {
+    const {results} = await db.prepare(`SELECT i.rowid AS cursor,i.id,i.fb_post_id,
+        i.fb_created_time,i.candidate_json,i.classification_reason FROM special_imports i
+      WHERE (?2 IS NULL OR i.rowid<?2) AND i.candidate_json LIKE ?1
+        AND EXISTS(SELECT 1 FROM special_import_events e WHERE e.import_id=i.id
+          AND e.event_type='review' AND e.detail LIKE 'GUARDED_WEEKLY_LUNCH:%')
+      ORDER BY i.rowid DESC LIMIT 32`).bind('{"type":"weekly-lunch"%',cursor).all();
+    if (results.length) yield results;
+    if (results.length < 32) return;
+    cursor=results.at(-1).cursor;
+  }
+}
+
+async function priorSectionWrites(db, row, week) {
+  const source=await db.prepare(`SELECT id,fb_post_id,fb_created_time,fb_updated_time,caption_hash,
+      caption,image_source_version,image_hash,image_r2_key,parser_version,model_id,classification_reason,
+      attempt_token,target_collection_id,candidate_json,extracted_json,validation_result,validation_reason
+    FROM special_imports WHERE id=?1 AND processing_status='staged'`).bind(row.id).first();
+  if (!source || source.candidate_json!==row.candidate_json ||
+    source.classification_reason!==row.classification_reason || source.fb_post_id!==row.fb_post_id ||
+    source.fb_created_time!==row.fb_created_time) throw Error('Weekly history changed');
+  const proof=await verifiedSections(db,source);
+  const byDay=new Map();
+  let cursor=null;
+  for (;;) {
+    const {results}=await db.prepare(`SELECT id,detail FROM special_import_events
+      WHERE import_id=?1 AND event_type='review' AND detail LIKE 'GUARDED_WEEKLY_LUNCH:%'
+        AND (?2 IS NULL OR id<?2) ORDER BY id DESC LIMIT 32`).bind(row.id,cursor).all();
+    for (const [day,values] of weeklyWrites(row,week,results,proof)) {
+      byDay.set(day,new Set([...(byDay.get(day)??[]),...values]));
+    }
+    if (results.length<32) return byDay;
+    cursor=results.at(-1).id;
+  }
+}
+
 async function priorWeeklyWriters(env, week, today) {
-  const {results} = await env.DB.prepare(`SELECT i.id,i.fb_post_id,i.fb_created_time,i.candidate_json FROM special_imports i
-    WHERE i.candidate_json LIKE ?1 AND EXISTS(SELECT 1 FROM special_import_events e
-      WHERE e.import_id=i.id AND e.event_type='review' AND e.detail LIKE 'GUARDED_WEEKLY_LUNCH:%')`).bind('{"type":"weekly-lunch"%').all();
-  const times=await verifiedPostTimes(env,results);
   const writers = [];
-  for (const row of results) {
-    try {
-      const evidence = weeklyEvidence(JSON.parse(row.candidate_json));
-      const target = await resolveWeeklyLunchTargetWeek(env, evidence, row.fb_created_time, today);
-      if (target?.id !== week.id) continue;
-      const byDay = new Map();
-      for (const e of evidence.entries) for (const value of [e.content, e.base_content].filter(v => typeof v === 'string'))
-        byDay.set(e.day_of_week, (byDay.get(e.day_of_week) ?? new Set()).add(canonicalizeSlotContent(value, e.day_of_week, 'lunch')));
-      writers.push({id: row.id, created: times.get(row.id), byDay});
-    } catch { /* Unusable history never authorizes a replacement. */ }
+  for await (const results of weeklyHistory(env.DB)) {
+    const times=await verifiedPostTimes(env,results);
+    for (const row of results) {
+      try {
+        const evidence = weeklyEvidence(JSON.parse(row.candidate_json));
+        const target = await resolveWeeklyLunchTargetWeek(env, evidence, row.fb_created_time, today);
+        if (target?.id !== week.id) continue;
+        if (structured(row)) {
+          const byDay=await priorSectionWrites(env.DB,row,week);
+          writers.push({id:row.id,created:times.get(row.id),byDay});
+          continue;
+        }
+        const byDay = new Map();
+        for (const e of evidence.entries) for (const value of [e.content, e.base_content].filter(v => typeof v === 'string'))
+          byDay.set(e.day_of_week, (byDay.get(e.day_of_week) ?? new Set()).add(canonicalizeSlotContent(value, e.day_of_week, 'lunch')));
+        writers.push({id: row.id, created: times.get(row.id), byDay});
+      } catch (error) {
+        // A partial owner set could make a competing writer look newer.
+        if (structured(row)) throw error;
+        // Legacy rows without usable weekly evidence confer no authority.
+      }
+    }
   }
   return writers;
 }
@@ -673,6 +737,9 @@ export async function reconcileWeeklyLunch(env, today, {sourceIds=null, inspectO
     return Number.isFinite(Date.parse(s.fb_created_time)) && chicagoDayOf(s.fb_created_time) !== today;
   });
   if (!sources.length) return inspectOnly ? [] : {written: false, reason: 'No weekly lunch sources'};
+  // Only the trusted scan and post timestamps can narrow the proof set.
+  // No candidate content participates until the remaining pins are verified.
+  await verifySources(env,sources);
   if(env.SPECIALS_EVIDENCE_VERSION==='2') {
     let plans=[];const unusable=[];
     for(const source of sources) {
@@ -805,8 +872,8 @@ async function applyMexicanNight(env, source, evidence, weekStart, today, public
     // A staff-saved menu this week is the base the newer poster patches: recurring
     // entries staff removed or renamed are not brought back beside it.
     const base=staffSaved && current.length ? current : mergeMexicanMenu(current,recurring);
-    groups=mergeMexicanMenu(evidence.groups,base).map(g=>
-      storedCurrent.some(old=>old.id===g.id && old.label===g.label && JSON.stringify(old.items)===JSON.stringify(g.items)) ? g
+    groups=mergeMexicanMenu(evidence.groups,base,structured(source)).map(g=>
+      structured(source) || storedCurrent.some(old=>old.id===g.id && old.label===g.label && JSON.stringify(old.items)===JSON.stringify(g.items)) ? g
         : {...g,label:normalizeMenuCase(g.label),items:g.items.map(item=>({...item,title:normalizeMenuCase(item.title),description:normalizeMenuCase(item.description)}))});
   } catch(error) { return stage(error.message); }
   const token = crypto.randomUUID();
@@ -816,7 +883,7 @@ async function applyMexicanNight(env, source, evidence, weekStart, today, public
   const retainedIds=groups.filter(g=>g.id && storedCurrent.some(old=>old.id===g.id && old.label===g.label && JSON.stringify(old.items)===JSON.stringify(g.items))).map(g=>g.id);
   const newGroupRows = groups.map((g, i) => [currentGroups.some(old=>old.id===g.id) ? g.id : `mn:${sourcePrefix}:${i}`, g.label, i]);
   const newSlotRows = groups.flatMap((g, i) => g.items.map((item, j) => {
-    const price = accessoryGroup(g.label) ? normalizeMexicanPrices : text => text;
+    const price = !structured(source) && accessoryGroup(g.label) ? normalizeMexicanPrices : text => text;
     return [newGroupRows[i][0], j + 1, composeMexicanItem(price(item.title), price(item.description))];
   }));
   const detail = `GUARDED_MEXICAN_NIGHT: fb_created=${source.fb_created_time}; ${groups.length} group(s); ${newSlotRows.length} item(s)`;
@@ -865,7 +932,8 @@ async function applyMexicanNight(env, source, evidence, weekStart, today, public
       SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),'','','automation',0,json_extract(value,'$[2]')
       FROM json_each(?2) WHERE ${gate}`, token, JSON.stringify(newSlotRows.filter(row=>!retainedIds.includes(row[0])))),
     prepare(`INSERT INTO special_import_events(import_id,event_type,detail) SELECT ?2,'review',?3 WHERE ${gate}`,
-      token, source.id, detail),
+      token, source.id, detail+written(source,'mexican-night',collection.revision+1,
+        newSlotRows.filter(r=>!retainedIds.includes(r[0])).map(([id,pos,content])=>[id,pos,2,'menu',content]))),
     prepare(`SELECT id FROM special_collections WHERE id='mexican-night' AND mutation_token=?1`, token),
   ]);
   return results.at(-1)?.results?.length ? {written: true, reason: detail} : stage('Concurrent change; nothing written');
@@ -893,6 +961,7 @@ export async function reconcileMexicanNight(env,{sourceIds=[]}={}) {
   const weekday=new Date(`${today}T12:00:00Z`).getUTCDay();
   const {start}=automaticWeekRange(today,weekday,weekday===0 ? 19 : 0);
   let evidence;
+  await verifySources(env,[source]);
   try { evidence = validateMexicanNight(JSON.parse(source.candidate_json)); }
   catch { return {written: false, reason: 'Invalid Mexican Night evidence'}; }
   const publicationId=sources.reduce((last,row)=>Math.max(last,row.published ?? 0),0) || null;

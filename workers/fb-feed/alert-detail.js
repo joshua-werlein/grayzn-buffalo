@@ -47,7 +47,7 @@ export function plainValue(value, limit = MAX_VALUE) {
     .replace(/\b[a-z][a-z0-9+.-]*:\/*\S*/gi,' ')
     .replace(/\S*@\S*/g,' ')
     .replace(/\b(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b\S*/gi,' ')
-    .replace(/[^\p{L}\p{N} &,.:$'"()\/+\-–—!?#%]/gu,' ')
+    .replace(/[^\p{L}\p{N} &,.:$¢'"()\/+\-–—!?#%]/gu,' ')
     .replace(/\s+/g,' ').trim();
   if (s.length > limit) s = `${s.slice(0, limit - 1).trimEnd()}…`;
   return s;

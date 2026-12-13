@@ -214,7 +214,7 @@ async function assessWeekly(env,scan,snap,now,sourceIds) {
   const {results:removals}=await env.DB.prepare(`SELECT import_id,detail FROM special_import_events WHERE import_id IN (SELECT value FROM json_each(?1))
     AND event_type='review' AND detail LIKE 'GUARDED_WEEKLY_LUNCH:%; price removed: %'`).bind(JSON.stringify(sources.map(s=>s.id))).all();
   for(const e of removals) removedDays.set(e.import_id,[...new Set([...(removedDays.get(e.import_id)??[]),
-    ...e.detail.slice(e.detail.lastIndexOf(': ')+2).split(',').map(Number).filter(d=>Number.isInteger(d) && d>=1 && d<=5)])]);
+    ...e.detail.split(' | section-writes=')[0].split('; price removed: ').at(-1).split(',').map(Number).filter(d=>Number.isInteger(d) && d>=1 && d<=5)])]);
   for(const r of inspection??[]) {
     const own=[];
     if(r.reason==='no_matching_week') own.push({category:'publication',reason:'no_matching_week',dateRange:r.dateRange});

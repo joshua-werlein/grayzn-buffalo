@@ -1,3 +1,4 @@
+import {verifySources} from './section-reader.js';
 // Wing Wednesday prices arrive on the ordinary Wednesday daily poster, so this only
 // reads evidence the daily pipeline already staged. It makes no AI call and writes
 // nothing the daily reconciler reads. Failures here never affect other specials.
@@ -117,6 +118,7 @@ export async function reconcileWingWednesday(env,{sourceIds,today,scanToken}={})
       AND newer.parser_version=?2 AND newer.rowid>special_imports.rowid)`).bind(scan,parserVersionFor(env),scanToken).all();
   // Only the newest current-week poster counts. An older one can never replace it,
   // and a newest poster that must be held leaves the published values in place.
+  await verifySources(env,rows);
   const times=await verifiedPostTimes(env,rows);
   const posters=rows.flatMap(source=>{
     const created=Date.parse(source.fb_created_time);

@@ -1,3 +1,5 @@
+import {structured} from './section-ledger.js';
+import {verifySources} from './section-reader.js';
 import {deliveryWindow} from '../../src/lib/delivery.js';
 import {validateCurrentDay,validateWeeklyLunch,hasWeeklyLunchEvidence,WEEKDAY_ENCODING_MISMATCH} from './reconcile.js';
 import {normalizeWeeklyRange,withoutAbsentPriceNotes} from './evidence.js';
@@ -174,6 +176,7 @@ export async function reconcileDelivery(env,{sourceIds,observedAt,inspectOnly=fa
   const ids=JSON.stringify(sourceIds), parser=parserVersionFor(env);
   const {results:sources}=await env.DB.prepare(`SELECT * FROM special_imports
     WHERE id IN (SELECT value FROM json_each(?1)) AND parser_version=?2`).bind(ids,parser).all();
+  await verifySources(env,sources);
   let available=false, blocked=sources.length!==sourceIds.length, pending=false;
   const sourceOutcomes=[];
   for (const source of sources) {
@@ -186,6 +189,15 @@ export async function reconcileDelivery(env,{sourceIds,observedAt,inspectOnly=fa
       raw=JSON.parse(source.extracted_json);
       candidate=JSON.parse(source.candidate_json);
     } catch { /* Handled by the eligibility gate below. */ }
+    if(structured(source)) {
+      if(source.processing_status==='failed' && raw?.excluded_day===true){
+        sourceOutcomes.push({id:source.id,status:'other_day'});continue;
+      }
+      if(source.processing_status==='failed' && raw?.held_menu && source.review_status==='pending' && source.image_r2_key) {
+        sourceOutcomes.push({id:source.id,status:'meal_rejected'});continue;
+      }
+      if(candidate?.delivery_blocked) {blocked=true;sourceOutcomes.push({id:source.id,status:'withheld'});continue;}
+    }
     // A verified retail-only poster with no delivery statement is outside
     // this decision, including a historical row rejected by food validation.
     if (source.image_r2_key && retailPromotionCue(raw) && !/\bdelivery\b/i.test(source.caption??'')

@@ -1,3 +1,4 @@
+import {verifySources} from './section-reader.js';
 // Automatic writes for special events. Separate from the weekly specials: no
 // collection revision, group or slot is read or written here, and every event
 // write is fenced by that event's own revision.
@@ -44,6 +45,7 @@ export async function reconcileEvents(env,{sourceIds,today}) {
   const mode=await activeEventsMode(env);
   if (mode==='OFF' || !sourceIds.length) return {mode,changes:0};
   const {results:rows}=await env.DB.prepare(SOURCES).bind(JSON.stringify(sourceIds),parserVersionFor(env)).all();
+  await verifySources(env,rows);
   const routing=routeStoredSources(rows,{today,canonicalize:canonicalizeSlotContent});
   const times=await verifiedPostTimes(env,rows.filter((_,i)=>routing[i].route==='event'));
   let changes=0;

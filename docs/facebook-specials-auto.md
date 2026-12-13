@@ -1,5 +1,11 @@
 # Automatic Facebook Specials
 
+## December 13, 2026 · staged reader preparation
+
+Parser 19 and evidence 2 remain authoritative. Read the [section evidence guide](approach-c.md) for format selection, source validation, migration 0032, automatic publication, staff corrections and rollback. Never put a shadow source into production reconciliation.
+
+### Earlier checkpoint
+
 ## Configuration and release status
 
 Parser 18 includes the October 9 correction and removal of historical pizza/stir-fry price substitutions, the October 10 plural-Soups correction, and the October 11 shared weekday-evidence checks. The authorized October 11 Worker-only deployment is active at 100% as Cloudflare version `7538dae5-7638-4a50-bac1-6fe9726b5f17`; existing bindings, variables and schedule were verified unchanged. See the [October 11 recovery record](../recovery/oct11-2026-specials.md) for tests and actual scheduled verification. Deployment success alone does not establish publication from future Facebook posts. No new production database migration is required; older migration instructions later in this guide describe their original release and must not be blindly rerun.

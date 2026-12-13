@@ -1,5 +1,6 @@
 // Evidence contract 2: pure normalization and planning, with no database or AI access.
 // Original extracted_json remains immutable; candidate_json can store this richer shape.
+import {scan as scanSectionPrices} from '../../prototype/prices.mjs';
 import {standaloneSoup} from '../../src/lib/daily-soup.js';
 import {validateWingNight,isWingOffer,WING_HEADING} from './wing-night.js';
 
@@ -220,7 +221,7 @@ export const OTHER_DAY_REASONS=new Set(['Printed weekday does not match current 
 // slot; every other offer keeps its printed position unless an anchor occupies
 // it, then takes the lowest free position not reserved by an unresolved offer.
 function assignPositions(items,service,capacity,slotLayout,reserved) {
-  const identity=s=>factKey(s.replace(pricePattern(),''));
+  const identity=s=>factKey(s.replace(pricePattern(),'').replace(/\b\d+\s*(?:¢|cents?\b|c\b)/gi,''));
   const anchors=items.map(item=>{
     const matches=slotLayout.filter(s=>s.service===service&&s.content&&s.position<=capacity&&identity(s.content)===identity(item.content));
     return matches.length===1?matches[0].position:null;
@@ -468,7 +469,7 @@ export function noActionableSpecials(reading,caption='') {
   return !SPECIALS_WORDING.test(text) && !/\$\s*\.?\d|\d\s*¢/.test(text) && !/\bdeliver/i.test(text);
 }
 
-export function planDailyEvidence(candidates,weekday,{validateDay,canonicalize,today,existingAllDay=[],slotLayout=[],verifiedSameDaySources=new Set(),sourceTimes=[],sourceCaptions=[]}) {
+export function planDailyEvidence(candidates,weekday,{validateDay,canonicalize,today,existingAllDay=[],slotLayout=[],verifiedSameDaySources=new Set(),sourceTimes=[],sourceCaptions=[],sectionResults=[]}) {
   // Verified post times from the publisher. Equal or unknown times prove nothing.
   const newer=(a,b)=>Number.isFinite(sourceTimes[a]) && Number.isFinite(sourceTimes[b]) && sourceTimes[a]>sourceTimes[b];
   const rejectedSources=[],excludedSources=[],unresolvedTargets=[],blocked=new Set();
@@ -478,8 +479,25 @@ export function planDailyEvidence(candidates,weekday,{validateDay,canonicalize,t
     try {
       const raw=candidates[source];
       if (['weekly-lunch','mexican-night'].includes(raw?.type) && !('offers' in raw)) continue;
-      const joined=joinProteinVariants(joinPizzaSizes(raw));
-      p={...analyzeDailyEvidence(joined,{allowUnpriced:true}),joined_offers:joined.joined_offers===true};
+      const proof=sectionResults[source];
+      if(proof) {
+        // Supplied only by the caller that verified the immutable readings.
+        // Preserve original row order, missing slots and exact price labels.
+        if(proof.kind!=='daily' || !verifiedSameDaySources.has(source) || proof.rows.length!==raw.offers.length)
+          throw Error('Unproven daily destination');
+        const issues=[];
+        proof.rows.forEach((row,index)=>{
+          const plan=proof.plan.find(p=>p.id===row.id);
+          if(row.service==='event' || row.date!==today) throw Error('Ineligible section');
+          if(!plan || raw.staff_confirmed_indices?.includes(index))
+            issues.push({index,reason:'Withheld or manually resolved section'});
+          else if(raw.offers[index].content!==plan.content) throw Error('Changed section projection');
+        });
+        p={...raw,issues};
+      } else {
+        const joined=joinProteinVariants(joinPizzaSizes(raw));
+        p={...analyzeDailyEvidence(joined,{allowUnpriced:true}),joined_offers:joined.joined_offers===true};
+      }
       if(!p.offers.length && !SPECIALS_WORDING.test(`${p.day_evidence} ${p.poster_evidence}`)) {
         // A non-specials announcement printed for another day (November 25: a
         // Thanksgiving 11/26 closure) is excluded like any other-day poster, so
@@ -517,15 +535,30 @@ export function planDailyEvidence(candidates,weekday,{validateDay,canonicalize,t
       }
       for (const o of p.offers) if(o?.date_evidence) validateDay({...p,poster_evidence:`${p.poster_evidence} ${o.date_evidence}`},weekday,today);
     } catch(error) {rejectedSources.push({index:source,reason:error.message});blocked.add('*');continue;}
-    sources.push({source,p,isExplicitToday,explicit:p.offers.map(o=>isMeal(o)?offerService(o,p):'soup')});
+    sources.push({source,p,isExplicitToday,explicit:sectionResults[source]?.rows.map(row=>row.service)??p.offers.map(o=>isMeal(o)?offerService(o,p):'soup')});
   }
   const contentIssue=(p,i)=>p.issues.find(v=>v.index===i && v.reason!=='Service not established by evidence');
   const known=existingAllDay.map(e=>({content:e.content,source:-1}));
+  // Only presentation differences can identify a section repeat. Retain
+  // every ordered price and owner, including equal amounts on different lines.
+  const displayKey=value=>{
+    const text=value.toLowerCase().trim().replace(/[ \t]+/gu,' ');
+    try {
+      const {facts,rest}=scanSectionPrices(text,'display','addon',null);
+      // The scanner leaves a placeholder at each original amount. Neither
+      // the sequence nor duplicates may be lost when comparing two menus.
+      return JSON.stringify([rest,facts.map(f=>f.cents)]);
+    } catch { return JSON.stringify([text]); } // legacy display outside this grammar
+  };
   const knownFrom=source=>known.filter(k=>k.source!==source).map(k=>k.content);
   const resolve=s=>{
     const layout=houseLayout(s.p,s.isExplicitToday,weekday,knownFrom(s.source),s.explicit,verifiedSameDaySources.has(s.source));
     return s.explicit.map((service,i)=>{
       if(service==='soup') return 'soup';
+      if(sectionResults[s.source]){
+        if(service==='nightly' && knownFrom(s.source).some(k=>displayKey(k)===displayKey(s.p.offers[i].content)))return 'all-day';
+        return service;
+      }
       if(service==='unknown' && layout?.has(i)) return layout.get(i);
       // Established automation may identify an exact repeat; defaults never establish facts.
       if(service==='unknown' && !contentIssue(s.p,i) && knownFrom(s.source).some(k=>sameMealIdentity(k,s.p.offers[i].content))) return 'all-day';
@@ -548,6 +581,9 @@ export function planDailyEvidence(candidates,weekday,{validateDay,canonicalize,t
   // The dish named before its sides/price: similar-looking offers share it.
   const dishName=text=>factKey(text.replace(pricePattern(),'').split(/\s+(?:w\/\s*|with\s+)|\s+[-–—]\s*$/i)[0]);
   const proposals=new Map(),reserved=new Map(),pending=[],offered=[],heldBy=new Map();
+  // When a section reading participates, textual similarity must not merge
+  // owners across sources (e.g. swapped amounts on the same two sizes).
+  const sameDisplayed=sectionResults.some(Boolean)?((a,b)=>displayKey(a)===displayKey(b)):sameOffer;
   for(const {source,p,services} of sources) {
     const positions=new Map(),sourceItems=new Map(),placedAt=[];
     services.forEach((service,i)=>{
@@ -574,7 +610,13 @@ export function planDailyEvidence(candidates,weekday,{validateDay,canonicalize,t
       if(issue) {hold(issue.reason);continue;}
       // Keep equivalent displayed wording, but retain the repeat as ordering
       // evidence: silently dropping it could let an older conflicting post win.
-      const repeated=service==='all-day'&&headingService(p)==='nightly'&&knownFrom(source).some(k=>sameMealIdentity(k,o.content));
+      const exact=!!sectionResults[source];
+      const covered=exact && service==='all-day' && sectionResults[source].rows[i].service==='nightly'
+        && knownFrom(source).find(k=>displayKey(k)===displayKey(o.content));
+      // The original All Day source owns the value. A nighttime repeat can
+      // corroborate its date but must not propose another slot or rewrite it.
+      if(covered){offered.push({service,content:covered,source,preserve:true});continue;}
+      const repeated=!exact&&service==='all-day'&&headingService(p)==='nightly'&&knownFrom(source).some(k=>sameMealIdentity(k,o.content));
       const preserved=repeated?(slotLayout.find(s=>s.service==='all-day'&&!s.price&&!s.section_link&&s.content&&sameMealIdentity(s.content,o.content))
         ??existingAllDay.find(s=>sameMealIdentity(s.content,o.content))):null;
       if(pos>capacity) {blocked.add(service);unresolvedTargets.push({source,service,position:pos,content:'',reason:'Destination capacity exceeded'});continue;}
@@ -583,21 +625,28 @@ export function planDailyEvidence(candidates,weekday,{validateDay,canonicalize,t
         // in the same service AHEAD of it while capacity remains. An identical
         // repeat of another post's verified All Day offer takes that post's slot,
         // so its own poster's layout cannot displace it.
-        const repeat=service==='all-day' && knownFrom(source).some(k=>sameOffer(k,o.content));
+        const repeat=service==='all-day' && knownFrom(source).some(k=>sameDisplayed(k,o.content));
         if(!repeat && unresolved.some(u=>u<i && (positions.get(service)??0)<capacity)) {hold('Unresolved sibling could compete for this slot');continue;}
       }
-      let content=preserved?.content??(service==='soup'?readSoup(o):o.content);
+      if(exact && /\bsoup\s+coleslaw\b/i.test(o.content)){hold('Ambiguous side alternatives');continue;}
+      const printedService=exact?serviceFromEvidence(o.content):'unknown';
+      if(exact && service!=='soup' && printedService!=='unknown' && printedService!==service){
+        hold('Conflicting offer service evidence');continue;
+      }
+      const labeled=/^\s*Soups?\s*:/i.test(o.content)?o.content:'Soup: '+o.content;
+      let content=exact?(service==='soup'?standaloneSoup({content:labeled,evidence:labeled,service_time:''}):o.content):preserved?.content??(service==='soup'?readSoup(o):o.content);
       if(weekday===3 && service==='nightly' && isWingOffer(o)) content=validateWingNight(o.content,o.evidence);
+      if(!content && service==='soup'){hold('Ambiguous standalone Soup evidence');continue;}
       if(!content) {hold('Missing, malformed or ambiguous Wing Night prices');continue;}
       const items=sourceItems.get(service)??[];
-      if(!preserved)content=canonicalize(content,weekday,service==='soup'?'custom':service);
+      if(!preserved&&!exact)content=canonicalize(content,weekday,service==='soup'?'custom':service);
       // An equivalent offer already displayed in canonical form keeps its
       // wording, whichever post is read first: a reprint with other punctuation
       // or dish-word order never rewrites it. A non-canonical display (such as
       // an uppercase reading) is still corrected to the canonical text.
       const svc=service==='soup'?'custom':service;
-      const shown=service==='soup'?null:slotLayout.find(s=>s.service===service && s.content && s.content!==content
-        && canonicalize(s.content,weekday,svc)===s.content && sameOffer(s.content,content));
+      const shown=exact||service==='soup'?null:slotLayout.find(s=>s.service===service && s.content && s.content!==content
+        && canonicalize(s.content,weekday,svc)===s.content && sameDisplayed(s.content,content));
       items.push({position:pos,content:shown?.content??content,source});sourceItems.set(service,items);
       offered.push({service:service==='soup'?'custom':service,content:shown?.content??content,source,preserve:!!preserved});
     }
@@ -606,18 +655,18 @@ export function planDailyEvidence(candidates,weekday,{validateDay,canonicalize,t
     // at another price) is a conflict for that service only.
     for(const [service,items] of sourceItems) {
       const existing=proposals.get(service);
-      const within=(a,b)=>a.every(o=>b.some(e=>sameOffer(o.content,e.content)));
+      const within=(a,b)=>a.every(o=>b.some(e=>sameDisplayed(o.content,e.content)));
       if(!existing) proposals.set(service,items);
       else if(within(items,existing)) {
         // Corroboration does not change wording, but it advances authority for
         // precisely the matching offers. Keep that time for later conflicts.
-        proposals.set(service,existing.map(e=>items.some(i=>sameOffer(i.content,e.content))&&newer(source,e.source)?{...e,source}:e));
+        proposals.set(service,existing.map(e=>items.some(i=>sameDisplayed(i.content,e.content))&&newer(source,e.source)?{...e,source}:e));
         continue;
       }
       else if(within(existing,items)) proposals.set(service,items);
       // A newer verified poster supersedes an older conflicting one for this service.
-      else if(existing.filter(e=>!items.some(i=>sameOffer(i.content,e.content))).every(e=>newer(e.source,source))) continue;
-      else if(existing.filter(e=>!items.some(i=>sameOffer(i.content,e.content))).every(e=>newer(source,e.source))) proposals.set(service,items);
+      else if(existing.filter(e=>!items.some(i=>sameDisplayed(i.content,e.content))).every(e=>newer(e.source,source))) continue;
+      else if(existing.filter(e=>!items.some(i=>sameDisplayed(i.content,e.content))).every(e=>newer(source,e.source))) proposals.set(service,items);
       else {blocked.add(service);unresolvedTargets.push({source_indices:[existing[0].source,source],service,position:1,content:'',reason:'Conflicting source offers'});}
     }
   }
@@ -648,9 +697,9 @@ export function planDailyEvidence(candidates,weekday,{validateDay,canonicalize,t
       items:positioned.map(({source:_source,...item})=>item)});
   }
   // Every post printing an offer: the newest of them decides whether it beats a staff edit.
-  const offeredBy=(service,content)=>offered.filter(o=>o.service===service && sameOffer(o.content,content)).map(o=>o.source);
+  const offeredBy=(service,content)=>offered.filter(o=>o.service===service && sameDisplayed(o.content,content)).map(o=>o.source);
   const preservesPublication=(service,content)=>{
-    const matches=offered.filter(o=>o.service===service&&sameOffer(o.content,content));
+    const matches=offered.filter(o=>o.service===service&&sameDisplayed(o.content,content));
     const latest=Math.max(...matches.map(o=>sourceTimes[o.source]).filter(Number.isFinite));
     const newest=matches.filter(o=>sourceTimes[o.source]===latest);
     return newest.length>0&&newest.every(o=>o.preserve);

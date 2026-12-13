@@ -1,3 +1,4 @@
+import {PIN,receiptStatement} from './section-ledger.js';
 // Source identity and business reconciliation stay in their existing modules.
 // This module owns only the durable, fenced processing-attempt lifecycle.
 export const MAX_IMPORT_ATTEMPTS = 3;
@@ -10,12 +11,8 @@ const CREATED_AT_SQL = `julianday(CASE WHEN substr(fb_created_time,-5,1) IN ('+'
   THEN substr(fb_created_time,1,length(fb_created_time)-2)||':'||substr(fb_created_time,-2)
   ELSE fb_created_time END)`;
 
-// Parameter contract shared by every attempt-side effect: id, token, current time.
-export const OWNS_ATTEMPT_SQL = `EXISTS(SELECT 1 FROM special_imports i
-  WHERE i.id=?1 AND i.attempt_token=?2 AND i.processing_status='processing'
-    AND i.review_status='pending' AND julianday(i.lease_expires_at)>julianday(?3)
-    AND NOT EXISTS(SELECT 1 FROM special_imports newer WHERE newer.fb_post_id=i.fb_post_id
-      AND newer.parser_version=i.parser_version AND newer.rowid>i.rowid))`;
+import {OWNS_ATTEMPT_SQL} from './section-ledger.js';
+export {OWNS_ATTEMPT_SQL};
 
 export function isTransientFailure(error, {workersAi = false} = {}) {
   const message = String(error);
@@ -51,6 +48,12 @@ export async function claimImportAttempt(env, id, {window,modelId,parserVersion,
       lease_expires_at=?4,next_attempt_at=?5,retry_count=retry_count+1
       WHERE id=?1 AND review_status='pending' AND retry_count<?6
         AND parser_version=?7 AND model_id=?8
+        -- A paused or unknown structured pin cannot consume a lease or
+        -- retry, or fall back to the legacy writer. Preserve its evidence.
+        AND (coalesce(classification_reason,'') NOT LIKE 'section-proof/%' OR
+          (?11=1 AND (classification_reason GLOB '${PIN}|conditional|*'
+            OR classification_reason GLOB '${PIN}|single|*'
+            OR classification_reason GLOB '${PIN}|always|*')))
         AND ${CREATED_AT_SQL}>=julianday(?9) AND ${CREATED_AT_SQL}<julianday(?10)
         AND ${CREATED_AT_SQL}<=julianday(?3)
         AND (next_attempt_at IS NULL OR julianday(next_attempt_at)<=julianday(?3))
@@ -58,7 +61,8 @@ export async function claimImportAttempt(env, id, {window,modelId,parserVersion,
         AND NOT EXISTS(SELECT 1 FROM special_imports newer WHERE newer.fb_post_id=special_imports.fb_post_id
           AND newer.parser_version=special_imports.parser_version AND newer.rowid>special_imports.rowid)`,
       ...args,new Date(now.getTime()+IMPORT_LEASE_MS).toISOString(),new Date(now.getTime()+IMPORT_RETRY_MS).toISOString(),
-      MAX_IMPORT_ATTEMPTS,parserVersion,modelId,new Date(window.since*1000).toISOString(),new Date(window.until*1000).toISOString()),
+      MAX_IMPORT_ATTEMPTS,parserVersion,modelId,new Date(window.since*1000).toISOString(),new Date(window.until*1000).toISOString(),
+      env.SPECIALS_STRUCTURED_FORMAT===PIN && env.SPECIALS_EVIDENCE_VERSION==='2' ? 1 : 0),
     prepare(`INSERT INTO special_import_events(import_id,event_type,detail,occurred_at)
       SELECT ?1,'fetch',?4,?3 WHERE ${OWNS_ATTEMPT_SQL}`,...args,`mode:${mode}; attempt:${token}`),
     prepare(`INSERT INTO special_import_events(import_id,event_type,detail,occurred_at)
@@ -94,6 +98,7 @@ export async function finishImportAttempt(env, record, outcome) {
   const eventType = {staged:'stage',failed:'fail',skipped:'skip',pending:'requeue'}[status];
   // Events and status commit together. A late attempt cannot write even its audit.
   const results = await env.DB.batch([
+    ...(outcome.receipt ? [receiptStatement(env,record,outcome.receipt,now)] : []),
     ...(outcome.lastError ? [event('error',outcome.lastError)] : []),
     event('validate',outcome.reason),
     event(eventType,status==='pending' ? `${outcome.reason}; retry not before ${nextAttemptAt}` : outcome.reason),

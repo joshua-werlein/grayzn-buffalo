@@ -1,3 +1,6 @@
+import {sectionRequest,captureReading} from './section-request.js';
+import {appendReading,structured,PIN} from './section-ledger.js';
+import {selectFormat,resolveSections,nextReading,context,strategyOf} from './section-reader.js';
 import {buildExtractionRequest, buildWeeklyLunchExtractionRequest, buildMexicanNightExtractionRequest,buildReliableExtractionRequest} from './extraction.js';
 import {IMAGE_VERIFICATION_CONFLICT,analyzeDailyEvidence,normalizeEvidenceOffer,factKey,serviceFromEvidence,normalizeWeeklyRange,weeklyEntryEvidence,sameMealFacts,sameMenuItemFacts,hasUnresolvedUncertainty,withoutAbsentPriceNotes} from './evidence.js';
 import {isFullDayClosure} from '../../src/lib/special-closure.js';
@@ -443,6 +446,20 @@ async function runAiExtraction(env, imageR2Key, caption, modelId, budget) {
   let outcome = {extractedJson:null};
   let lastValidationReason = null;
   const reliable=env.SPECIALS_EVIDENCE_VERSION==='2';
+  const section=structured(budget.record);
+  const originals=[];
+  let pass='initial';
+  const startedAt=Date.now();
+  const stopSectionPass=now=>section && originals.length>0 &&
+    (!isWithinProcessingHours(now) || chicagoDate(now)!==budget.window.today ||
+     (pass==='delivery' && !deliveryWindow(now).open));
+  const finishSections=()=>({structured:resolveSections(budget.record,originals,startedAt),processedAt:new Date(startedAt).toISOString()});
+  if(section){
+    if(!reliable || !budget.record.classification_reason.startsWith(PIN+'|') ||
+      env.SPECIALS_STRUCTURED_FORMAT!==PIN)return {aiError:'Section writer disabled',transient:false};
+    // Do not call the model without a durable, compatible evidence store.
+    await env.DB.prepare('SELECT part FROM special_evidence_parts WHERE import_id=?1 LIMIT 1').bind(budget.importId).all();
+  }
   const strategy=['single','always'].includes(env.SPECIALS_VERIFICATION_STRATEGY)?env.SPECIALS_VERIFICATION_STRATEGY:'conditional';
   let priorValidation=null,priorRaw='',priorOutcome=null;
   let deliveryRecovery=false;
@@ -456,6 +473,7 @@ async function runAiExtraction(env, imageR2Key, caption, modelId, budget) {
   const repairShape=()=>captionShape && mexicanHeadingAbsent(priorRaw) ? undefined : priorValidation?.repairShape ?? captionShape;
   for (let attempt=0;attempt<2;attempt++) {
     const now = new Date(Date.now());
+    if(stopSectionPass(now)) return finishSections();
     if(deliveryRecovery && !deliveryWindow(now).open) return {...priorOutcome,deliveryConflict:true};
     if (!isWithinProcessingHours(now) || chicagoDate(now)!==budget.window.today) return outcome;
     const reservation = await env.DB.prepare(`INSERT INTO special_import_events(import_id,event_type,detail,occurred_at)
@@ -467,10 +485,11 @@ async function runAiExtraction(env, imageR2Key, caption, modelId, budget) {
       ${reliable ? "AND (SELECT count(*) FROM special_import_events WHERE import_id=?3 AND event_type='extract')<3" : ''}`).bind(
       new Date(budget.window.since*1000).toISOString(),new Date(budget.window.until*1000).toISOString(),
       budget.importId,modelId,now.toISOString(),budget.dailyLimit,budget.record.attempt_token).run();
+    if(section && reservation.meta?.changes!==1)return originals.length?finishSections():{budgetExceeded:true};
     if (reservation.meta?.changes!==1) return deliveryRecovery ? {...priorOutcome,deliveryConflict:true} : attempt ? (reliable && strategy==='always'?{...outcome,verificationConflict:true}:outcome) : {extractedJson:null,budgetExceeded:true};
     if (attempt) {
       // Select the most informative retry description and the focused schema.
-      const retryDetail = deliveryRecovery ? 'Daily-schema delivery reread after single-day shape recovery' : lastValidationReason === WEEKLY_LUNCH_SHAPE_ERROR
+      const retryDetail = section ? (pass==='delivery'?'Independent section delivery check':'Independent section reread') : deliveryRecovery ? 'Daily-schema delivery reread after single-day shape recovery' : lastValidationReason === WEEKLY_LUNCH_SHAPE_ERROR
         ? 'Weekly-lunch-specific retry: forcing weekly-lunch shape and schema'
         : (needsMexicanNightRetry || lastValidationReason === MEXICAN_NIGHT_SHAPE_ERROR || (reliable && repairShape()==='mexican-night'))
           ? 'Mexican Night targeted retry: determining from image whether poster is Mexican Night'
@@ -479,7 +498,8 @@ async function runAiExtraction(env, imageR2Key, caption, modelId, budget) {
             : 'One retry with identical extraction instructions and schema';
       await attemptEvent(env,budget.record,'retry',retryDetail);
     }
-    const request = reliable ? buildReliableExtractionRequest(caption,image,{reason:attempt?lastValidationReason:'',previous:priorRaw,verify:attempt>0,
+    const request = section ? sectionRequest(image,budget.window.today,caption,pass)
+      : reliable ? buildReliableExtractionRequest(caption,image,{reason:attempt?lastValidationReason:'',previous:priorRaw,verify:attempt>0,
         shape:deliveryRecovery?'daily-delivery':attempt?repairShape():captionShape,first:!attempt && !!captionShape})
       : lastValidationReason === WEEKLY_LUNCH_SHAPE_ERROR
       ? buildWeeklyLunchExtractionRequest(caption,image)
@@ -489,10 +509,38 @@ async function runAiExtraction(env, imageR2Key, caption, modelId, budget) {
     // A reservation may outlive a review change or lease while waiting on D1.
     // Keep it charged conservatively, but do not invoke AI without ownership.
     const callNow=new Date(Date.now());
+    if(stopSectionPass(callNow)) return finishSections();
     if(deliveryRecovery && !deliveryWindow(callNow).open) return {...priorOutcome,deliveryConflict:true};
     if (!isWithinProcessingHours(callNow) || chicagoDate(callNow)!==budget.window.today ||
       !await env.DB.prepare(`SELECT 1 WHERE ${OWNS_ATTEMPT_SQL}`)
         .bind(budget.importId,budget.record.attempt_token,callNow.toISOString()).first()) return {cancelled:true};
+    if(section){
+      // Check again after the ownership read. A charged reservation never
+      // grants permission to read a closed delivery window.
+      const dispatch=new Date(Date.now());
+      if(!(dispatch.getTime()<Date.parse(budget.record.lease_expires_at)))return {cancelled:true};
+      if(stopSectionPass(dispatch))return finishSections();
+      if(!isWithinProcessingHours(dispatch) || chicagoDate(dispatch)!==budget.window.today)return {cancelled:true};
+      let result;
+      try {
+        result=await env.AI.run(modelId,request);
+      } catch(error) {
+        if(!originals.length)return {aiError:safeAiError(error,env),transient:isTransientFailure(error,{workersAi:true}),processedAt:now.toISOString()};
+        await attemptEvent(env,budget.record,'error','Structured reread unavailable: '+pass);
+        return finishSections();
+      }
+      const reading=captureReading(result,pass,Date.now()-dispatch.getTime());
+      // A storage error can mean a successful write with a lost response.
+      // Leave the entire attempt unsealed. Recovery owns a new token and the
+      // original reservation stays charged. Never seal a shorter transcript.
+      try { await appendReading(env,budget.record,attempt,reading); }
+      catch { throw Error('Could not confirm structured reading storage: '+pass); }
+      originals.push(reading);
+      if(attempt || !reading.complete)return finishSections();
+      pass=nextReading(context(budget.record,reading.raw,startedAt),reading.raw,strategyOf(budget.record));
+      if(!pass)return finishSections();
+      continue;
+    }
     const previousOutcome = outcome;
     try {
       const started=Date.now();
@@ -858,9 +906,9 @@ async function processImportAttempt(env, record, raw, {window,modelId,dailyLimit
         validationResult:'rejected',processedAt:result.processedAt,
       });
     }
-    const validation=result.verificationConflict
+    const validation=result.structured??(result.verificationConflict
       ? {candidateJson:null,validationResult:'rejected',validationReason:IMAGE_VERIFICATION_CONFLICT}
-      : validateExtraction(result.extractedJson,env.SPECIALS_EVIDENCE_VERSION==='2',window);
+      : validateExtraction(result.extractedJson,env.SPECIALS_EVIDENCE_VERSION==='2',window));
     // Preserve raw AI output for audit; a separate candidate flag fences delivery.
     if (result.deliveryConflict && validation.candidateJson) {
       validation.candidateJson=JSON.stringify({...JSON.parse(validation.candidateJson),delivery_blocked:true});
@@ -872,7 +920,8 @@ async function processImportAttempt(env, record, raw, {window,modelId,dailyLimit
       status:validation.validationResult==='ok' ? 'staged' : 'failed',
       failureKind:validation.validationResult==='ok' ? null : 'permanent',
       reason:validation.validationReason,validationResult:validation.validationResult,
-      candidateJson:validation.candidateJson,extractedJson:result.extractedJson,processedAt:result.processedAt,
+      candidateJson:validation.candidateJson,extractedJson:result.structured?.extractedJson??result.extractedJson,
+      receipt:result.structured?.receipt,processedAt:result.processedAt,
     });
     if (saved && recoveringAi && validation.validationResult==='ok') {
       console.log('Workers AI retry succeeded',{attempt:record.retry_count});
@@ -987,7 +1036,7 @@ export async function runImportPipeline(env,alertOptions={}) {
         OR EXISTS(SELECT 1 FROM special_imports WHERE id=?1)`).bind(
       importId,raw.id,raw.created_time,raw.updated_time ?? null,caption,raw.permalink_url ?? '',
       captionDigest,imgSrcVer,parserVersion,modelId,classification.kind,classification.day,
-      classification.service,classification.collectionId,classification.reason,new Date(Date.now()).toISOString(),latest?.id ?? null).run();
+      classification.service,classification.collectionId,selectFormat(env,classification.reason),new Date(Date.now()).toISOString(),latest?.id ?? null).run();
     const current=await env.DB.prepare(`SELECT id FROM special_imports WHERE fb_post_id=?1 AND parser_version=?2 AND model_id=?3 ORDER BY rowid DESC LIMIT 1`)
       .bind(raw.id,parserVersion,modelId).first();
     if(current?.id!==importId) return;

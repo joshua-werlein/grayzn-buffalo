@@ -1,5 +1,5 @@
 name = "grayzn-fb-feed"
-main = "worker.js"
+main = "foundation.js"
 compatibility_date = "2026-01-01"
 account_id = "a79e3b4a2bb8dad70c75bceac4b1d3f9"
 workers_dev = false
