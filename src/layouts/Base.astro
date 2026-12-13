@@ -2,7 +2,7 @@
 import { isAuthed } from '../lib/auth';
 import { runtimeEnv } from '../lib/runtime-env';
 import { getSetting } from '../lib/db';
-import {DELIVERY_AREA,readAutomaticDelivery,resolveDeliveryDisplay} from '../lib/delivery.js';
+import {DELIVERY_AREA,readAutomaticDelivery} from '../lib/delivery.js';
 import { readHoursPresentation } from '../lib/temporary-hours.js';
 import ImageLightbox from '../components/ImageLightbox.astro';
 import '@fontsource/alfa-slab-one/latin-400.css';
@@ -12,7 +12,13 @@ import '@fontsource/barlow/latin-600.css';
 import '@fontsource/barlow/latin-700.css';
 import '@fontsource/barlow-condensed/latin-600.css';
 import '@fontsource/barlow-condensed/latin-700.css';
-interface Props { title?: string; description?: string; temporaryHours?: Awaited<ReturnType<typeof readHoursPresentation>>; }
+type Hours = Awaited<ReturnType<typeof readHoursPresentation>>;
+interface Props {
+  title?: string;
+  description?: string;
+  temporaryHours?: Hours;
+  deliveryState?: ReturnType<Hours['resolveDeliveryDisplay']>;
+}
 const { title = "Grayz'n Buffalo Bar & Grill — Mondovi, WI",
         description = "Grayz'n Buffalo Bar & Grill in Mondovi, WI. Burgers, Wraps, Pizzas & cold ones — open daily 10 AM to 2 AM." } = Astro.props;
 const path = Astro.url.pathname;
@@ -28,19 +34,26 @@ const canonicalUrl = new URL(path, siteUrl).toString();
 const socialImage = `${siteUrl}/social-share-black-white.png`;
 const socialImageAlt = "Grayz'n Buffalo Bar & Grill in Mondovi, Wisconsin";
 const env = runtimeEnv(Astro.locals);
-const temporaryHours = Astro.props.temporaryHours ?? await readHoursPresentation(env);
+const temporaryHours = Astro.props.temporaryHours ?? await readHoursPresentation(env,(Astro.locals as any).runtime?.now);
+async function readDeliveryState() {
+  const [deliveryDisplaySetting, automaticDelivery] = await Promise.all([
+    getSetting(env, 'delivery_display', 'auto'),
+    readAutomaticDelivery(env),
+  ]);
+  return temporaryHours.resolveDeliveryDisplay(deliveryDisplaySetting, automaticDelivery);
+}
 const staffNav = isAdmin && await isAuthed(Astro.cookies, env);
-const [announcement1, announcement2, announcement3, deliveryDisplaySetting, automaticDelivery] = await Promise.all([
+const [announcement1, announcement2, announcement3, deliveryState] = await Promise.all([
   getSetting(env, 'announcement_1', ''),
   getSetting(env, 'announcement_2', ''),
   getSetting(env, 'announcement_3', ''),
-  getSetting(env, 'delivery_display', 'auto'),
-  readAutomaticDelivery(env),
+  Astro.props.deliveryState ?? readDeliveryState(),
 ]);
 const announcements = [announcement1, announcement2, announcement3]
   .map((message) => message.trim())
   .filter(Boolean);
-const {status:deliveryDisplay,hours:deliveryHours} = temporaryHours.delivery(resolveDeliveryDisplay(deliveryDisplaySetting, automaticDelivery));
+const {hours:deliveryHours,banners} = deliveryState;
+const deliveryDisplay = isAdmin ? deliveryState.status : deliveryState.bannerStatus;
 // src/middleware.ts marks HTML no-store so the 1:30 PM deadline is re-checked per request.
 const deliveryUnavailableMsg = 'Delivery is unavailable at this time';
 ---
@@ -594,7 +607,6 @@ const deliveryUnavailableMsg = 'Delivery is unavailable at this time';
 
   )}  <div class="announce" role="region" aria-label="Announcement">
     <ul class="announce-list">
-      {!isAdmin && temporaryHours.banners.map((message: string) => <li><strong>{message}</strong></li>)}
       {deliveryDisplay !== 'hidden' && (
         <li class="delivery-notice">
           {deliveryDisplay === 'unavailable'
@@ -602,6 +614,7 @@ const deliveryUnavailableMsg = 'Delivery is unavailable at this time';
             : (<><span class="dmain">{deliveryHours}</span><span class="qualifier">{DELIVERY_AREA}</span></>)}
         </li>
       )}
+      {!isAdmin && banners.map((message: string) => <li><strong>{message}</strong></li>)}
       {announcements.map((message) => <li>{message}</li>)}
     </ul>
   </div>

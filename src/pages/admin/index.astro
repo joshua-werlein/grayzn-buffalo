@@ -72,7 +72,9 @@ if (Astro.request.method === 'POST') {
   } else if (action === 'save-temporary-hours' && authed && env.TEMPORARY_HOURS_MODE === 'ON') {
     if (Astro.request.headers.get('origin') !== Astro.url.origin) return new Response('Forbidden',{status:403});
     const now=Date.now();
-    const input=staffHoursInput(form,now);
+    const revisions=form.get('hours_revision') && form.get('hours_revision')!=='0'
+      ? (await hoursForStaff(env,now))?.revisions : [];
+    const input=staffHoursInput(form,now,revisions);
     if (!input) return Astro.redirect('/admin?settings=1&saved=hours-invalid#temporary-hours',303);
     try {
       const saved=await saveStaffHours(env.DB,input.notice,input.expected,now);

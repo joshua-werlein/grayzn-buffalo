@@ -37,13 +37,20 @@ test('December 7 kitchen notice renders on both boards without changing specials
   for (const [component,path] of [[homePage,'/'],[publicPage,'/specials']]) {
     const render=now=>container.renderToString(component,{request:new Request('http://localhost'+path),locals:{runtime:{env:f.env,now}}});
     const html=await render(beforeClose);
-    assert.equal(html.split('Kitchen closes at 4 PM').length,2,path);
+    // The December 12 decision supersedes simultaneous banners and the
+    // previous 2 AM public expiry, while preserving food and stored records.
+    assert.doesNotMatch(html,/Kitchen closes at 4 PM/,path);
     assert.match(html,/Available until 4 PM/);
     assert.match(html,/Unavailable due to temporary hours/);
     assert.match(html,/December 7 lunch fixture/i);
     assert.match(html,/Delivery M–F 11 AM–1:30 PM/);
     assert.doesNotMatch(html,/Bar closes|Grayz’n Buffalo closed/);
-    assert.doesNotMatch(await render(new Date(times.expiry)),/Kitchen closes at 4 PM/);
+    for (const at of ['2026-12-07T19:30:00Z',times.close,times.expiry,'2026-12-08T15:59:59Z']) {
+      const later=await render(new Date(at));
+      assert.equal(later.split('Kitchen closes at 4 PM').length,2,path+': one notice after delivery');
+      assert.doesNotMatch(later,/Delivery M–F|Bar closes|Grayz’n Buffalo closed/);
+    }
+    assert.doesNotMatch(await render(new Date('2026-12-08T16:00:00Z')),/Kitchen closes at 4 PM/);
   }
   assert.deepEqual(snapshot(),before);
 });
@@ -121,8 +128,9 @@ test('compiled home banner and specials accept the legacy Worker deadline only b
   f.sql(readFileSync('migrations/0022_delivery_automation.sql','utf8'));
   f.sql("INSERT OR REPLACE INTO settings(key,value) VALUES('delivery_display','auto')");
   f.sql("INSERT INTO delivery_automation(id,day,active,expires_at,observed_at,source_ids) VALUES(1,'2026-10-28',1,'2026-10-28T20:00:00.000Z','2026-10-28T16:16:00.000Z','[]')");
-  let now=Date.parse('2026-10-28T18:29:59Z');
-  t.mock.method(Date,'now',()=>now);
+  // Freeze both new Date() and Date.now() for the shared request clock.
+  const beforeCutoff=Date.parse('2026-10-28T18:29:59Z');
+  t.mock.timers.enable({apis:['Date'],now:beforeCutoff});
   const render=(component,path)=>container.renderToString(component,{request:new Request('http://localhost'+path),locals:{runtime:{env:f.env}}});
   for(const [component,path] of [[homePage,'/'],[publicPage,'/specials']]) {
     const automatic=await render(component,path);
@@ -130,9 +138,9 @@ test('compiled home banner and specials accept the legacy Worker deadline only b
     assert.match(automatic,/<span class="qualifier"[^>]*>within Mondovi city limits\.<\/span>/);
     assert.match(automatic,/Delivery M–F 11 AM–1:30 PM/);
     if(path==='/specials') assert.match(automatic,/class="delivery-block"[^>]*><p[^>]*><strong[^>]*>Delivery<\/strong> — Monday–Friday, 11 AM – 1:30 PM, within Mondovi city limits\.<\/p>/);
-    now=Date.parse('2026-10-28T18:30:00Z');
+    t.mock.timers.setTime(Date.parse('2026-10-28T18:30:00Z'));
     assert.doesNotMatch(await render(component,path),/class="delivery-notice"|class="delivery-block"/);
-    now=Date.parse('2026-10-29T16:00:00Z');
+    t.mock.timers.setTime(Date.parse('2026-10-29T16:00:00Z'));
     assert.doesNotMatch(await render(component,path),/class="delivery-notice"|class="delivery-block"/);
     for(const manual of ['available','unavailable','hidden']) {
       f.sql("UPDATE settings SET value=? WHERE key='delivery_display'",manual);
@@ -145,7 +153,7 @@ test('compiled home banner and specials accept the legacy Worker deadline only b
       }
     }
     f.sql("UPDATE settings SET value='auto' WHERE key='delivery_display'");
-    now=Date.parse('2026-10-28T18:29:59Z');
+    t.mock.timers.setTime(beforeCutoff);
   }
 });
 

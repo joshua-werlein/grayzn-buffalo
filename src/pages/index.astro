@@ -14,13 +14,13 @@ import { calendarDatesFrom, calendarDayOfWeek, chicagoCalendarDate, formatWeekly
 
 const env = runtimeEnv(Astro.locals);
 const { categories, items } = await getMenu(env);
-const today = chicagoCalendarDate();
+const eventNow = (Astro.locals as any).runtime?.now ?? new Date();
+const today = chicagoCalendarDate(eventNow);
 const upcomingDates = calendarDatesFrom(today, 7);
 const weeklySpecials = upcomingDates.length
   ? await getWeeklySpecialsForDateRange(env, upcomingDates[0], upcomingDates[upcomingDates.length - 1])
   : [];
 // Special events sit above the day cards; never inside them. At most three here.
-const eventNow = (Astro.locals as any).runtime?.now ?? new Date();
 const temporaryHours = await readHoursPresentation(env,eventNow);
 const homeEvents = (await readVisibleEvents(env, eventNow)).slice(0, 3);
 const { sectionsFor, wingOptions } = await readPublicSections(env, eventNow);
