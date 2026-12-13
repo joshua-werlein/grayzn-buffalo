@@ -29,7 +29,7 @@ export async function eventSourceIndexes(env,sources,today) {
     WHERE manual_locked=1 AND source_post_id IN (SELECT value FROM json_each(?1))`)
     .bind(JSON.stringify(sources.map(s=>s.fb_post_id))).all();
   const staff=new Set(held.map(e=>e.source_post_id));
-  return new Set(routes.flatMap((r,i)=>r.retail || r.route==='event' || staff.has(sources[i].fb_post_id)?[i]:[]));
+  return new Set(routes.flatMap((r,i)=>r.retail || r.eventOnly || r.route==='event' || staff.has(sources[i].fb_post_id)?[i]:[]));
 }
 
 const SOURCES=`SELECT * FROM special_imports WHERE id IN (SELECT value FROM json_each(?1))
@@ -52,7 +52,7 @@ export async function reconcileEvents(env,{sourceIds,today}) {
     try {
       const r=routing[i];
       if (r.route==='regular' || r.route==='retail') changes+=await withdrawRegular(env,rows[i]);
-      else if (r.route==='mixed') await log(env,{source:rows[i].fb_post_id,action:'conflict',detail:r.reason}).run();
+      else if (r.route==='mixed' || r.route==='conflict') await log(env,{source:rows[i].fb_post_id,action:'conflict',detail:r.reason}).run();
       else if (!r.cancellation) changes+=await applyDraft(env,rows[i],r,times.get(rows[i].id));
     } catch (error) { console.error('Special event reconcile error',{reason:String(error?.message ?? error).slice(0,200)}); }
   }

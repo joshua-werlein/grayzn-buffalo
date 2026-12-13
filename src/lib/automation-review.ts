@@ -6,7 +6,7 @@ import { eventState } from './special-events';
 import { plainValue } from '../../workers/fb-feed/alert-detail.js';
 import { applySharedWeeklyLunchPrice, validateWeeklyLunch, canonicalizeSlotContent } from '../../workers/fb-feed/reconcile.js';
 import { routeEventSource, eventCue, isEventMessage, retailPromotionCue } from '../../workers/fb-feed/events.js';
-import { normalizeWeeklyRange, factKey, noActionableSpecials } from '../../workers/fb-feed/evidence.js';
+import { IMAGE_VERIFICATION_CONFLICT, normalizeWeeklyRange, factKey, noActionableSpecials } from '../../workers/fb-feed/evidence.js';
 import {approvalEvents} from '../../workers/fb-feed/staff-review.js';
 import {readWingAttention,wingHoldReason} from '../../workers/fb-feed/wing-review.js';
 import {isWingOffer} from '../../workers/fb-feed/wing-night.js';
@@ -73,6 +73,8 @@ export function importOutcome(source: any, events: any[]) {
   const approvals=approvalEvents(events);
   if(approvals.some((a: any)=>a.complete)) return {status:'Staff Approved',reason:'Approved and published by staff. Saved values stay until a newer Facebook post replaces them.'};
   if(approvals.length) return {status:'Partially Staff Approved',reason:'Selected offers were published and protected. Remaining offers still need review.'};
+  if(source.validation_reason===IMAGE_VERIFICATION_CONFLICT)
+    return {status:'Held',reason:'The image readings conflict. Check the original poster and any existing event before publishing.'};
   const raw=parseReviewEvidence(source.extracted_json)??parseReviewEvidence(source.candidate_json);
   // A complete reading with nothing to publish (closure, greeting, announcement):
   // kept for the record, never a staff task. Same structural test as the Worker.
@@ -141,10 +143,12 @@ export function extractedForDay(source: any, day: string, week: any) {
   const values = Array.isArray(raw.offers) ? raw.offers.slice(0,20).map((o: any) => reviewText(o?.content))
     : Array.isArray(raw) ? raw.slice(0,12).filter((g: any) => g?.day_of_week === calendarDayOfWeek(day)).flatMap((g: any) => Array.isArray(g.items) ? g.items.slice(0,4).map((i: any) => reviewText([i?.content,i?.price].filter(v => typeof v === 'string').join(' '))) : []) : [];
   let scope='Daily specials';
-  if (retailPromotionCue(raw)) {
+  const retail=retailPromotionCue(raw);
+  if (retail || source.validation_reason===IMAGE_VERIFICATION_CONFLICT) {
     const date=sourceDate(source.fb_created_time);
     const route=date && routeEventSource({candidate:raw,caption:source.caption,postDate:date,canonicalize:canonicalizeSlotContent});
-    scope=route && route.route==='event' ? 'Special Event' : 'Gift card promotion';
+    if (route && route.route==='event') scope='Special Event';
+    else if (retail) scope='Gift card promotion';
   }
   return {values:values.filter(Boolean),scope,relevant:sourceDate(source.fb_created_time)===day};
 }
@@ -189,6 +193,7 @@ async function readWingDecisions(env: any, query: (sql: string, ...args: any[]) 
 // collapsed fallback for a misclassified event poster. A daily-specials poster
 // whose specials are already on the website is offered neither (see readAutomationReview).
 export function eventDraftFor(source: any, day: string) {
+  if (source.validation_reason===IMAGE_VERIFICATION_CONFLICT) return null;
   const raw = parseReviewEvidence(source.candidate_json) ?? parseReviewEvidence(source.extracted_json);
   if (!Array.isArray(raw?.offers) || !raw.offers.length) return null;
   const weekday = calendarDayOfWeek(day);
@@ -273,10 +278,13 @@ export async function readAutomationReview(env: any, day: string, now = new Date
     const extracted=extractedForDay(source,day,week), audit=events.filter((e: any)=>e.import_id===source.id);
     const linkedEvents=specialEvents.filter(e=>e.source_import_id===source.id || (!!e.source_post_id && e.source_post_id===source.fb_post_id));
     // A post published as a special event is done: its specials are the event's offers.
-    const event=linkedEvents.find(e=>e.status==='published');
+    // An older card for this post cannot resolve a newly disputed reading.
+    const conflict=source.validation_reason===IMAGE_VERIFICATION_CONFLICT;
+    const event=linkedEvents.find(e=>e.status==='published' && (!conflict || (e.manual_locked && e.source_import_id===source.id)));
     // An event automation withheld for this post still needs staff (publish it as a special event below).
     const withheld=linkedEvents.find(e=>e.status==='review' && e.origin==='automation');
     const outcome=event ? {status:'Published',reason:`Published as a special event: ${event.title}.`}
+      : conflict ? importOutcome(source,audit)
       : withheld ? {status:'Held',reason:`Special event held: ${withheld.reason || 'the evidence was incomplete'}`}
       : extracted.scope==='Gift card promotion' ? {status:'No Specials',reason:'This gift card promotion has no verified one-time event date.'}
       : importOutcome(source,audit);

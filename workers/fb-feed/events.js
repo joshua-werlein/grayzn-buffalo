@@ -2,7 +2,7 @@
 // resolution and offer validation. No database or AI access. Routing happens
 // after extraction, on stored evidence. Events publish automatically when the
 // evidence is sufficient; nothing waits for staff approval.
-import {analyzeDailyEvidence,factKey,isGiftCard,serviceFromEvidence} from './evidence.js';
+import {IMAGE_VERIFICATION_CONFLICT,analyzeDailyEvidence,factKey,isGiftCard,serviceFromEvidence} from './evidence.js';
 
 // OFF is the emergency switch. Any other value, including the retired REVIEW, is OFF.
 export const EVENT_MODES=['OFF','AUTO'];
@@ -308,17 +308,18 @@ export function buildEventDraft({candidate,caption,postDate,cue,indices,canonica
 // verified posts; anything else keeps the regular, unchanged behavior.
 export function routeStoredSources(rows,{today,canonicalize}) {
   return rows.map(row=>{
+    // Preserve the daily planner's event/retail exclusions, but never give
+    // the event writer a draft, cancellation or withdrawal from a conflict.
+    const held=row.validation_reason===IMAGE_VERIFICATION_CONFLICT
+      ? {route:'conflict',publish:false,reason:row.validation_reason} : null;
     let candidate=null;
     try { candidate=JSON.parse(String((row.processing_status==='failed' ? row.extracted_json : row.candidate_json) ?? '').replace(/^```(?:json)?\n?|\n?```$/gm,'').trim()); }
-    catch { return {route:'regular'}; }
+    catch { return held ?? {route:'regular'}; }
     const created=Date.parse(row.fb_created_time);
-    if (!Number.isFinite(created) || chicagoDateOf(created)!==today) return {route:'regular'};
+    if (!Number.isFinite(created) || chicagoDateOf(created)!==today) return held ?? {route:'regular'};
     const routing=routeEventSource({candidate,caption:row.caption ?? '',postDate:today,canonicalize});
+    if (held) return {...held,retail:routing.retail,eventOnly:routing.route==='event'};
     if (routing.retail && created>Date.now()) return {route:'retail',retail:true};
-    if (routing.retail && routing.draft && row.validation_reason==='Conflicting image verification; nothing published') {
-      routing.publish=false;
-      routing.draft.review_reasons.push(row.validation_reason);
-    }
     return routing;
   });
 }

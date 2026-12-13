@@ -4,6 +4,7 @@ import {standaloneSoup} from '../../src/lib/daily-soup.js';
 import {validateWingNight,isWingOffer,WING_HEADING} from './wing-night.js';
 
 export const EVIDENCE_VERSION=2;
+export const IMAGE_VERIFICATION_CONFLICT='Conflicting image verification; nothing published';
 export const isGiftCard=text=>/\bgift[\s-]+(?:cards?|certificates?)\b/i.test(text);
 const clock=String.raw`(?:1[0-2]|[1-9])(?::[0-5]\d)?\s*(?:[ap]\.?m\.?)?`;
 const windowPattern=String.raw`${clock}\s*[-–—]\s*${clock}`;

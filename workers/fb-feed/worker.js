@@ -1,5 +1,5 @@
 import {buildExtractionRequest, buildWeeklyLunchExtractionRequest, buildMexicanNightExtractionRequest,buildReliableExtractionRequest} from './extraction.js';
-import {analyzeDailyEvidence,normalizeEvidenceOffer,factKey,serviceFromEvidence,normalizeWeeklyRange,weeklyEntryEvidence,sameMealFacts,sameMenuItemFacts,hasUnresolvedUncertainty,withoutAbsentPriceNotes} from './evidence.js';
+import {IMAGE_VERIFICATION_CONFLICT,analyzeDailyEvidence,normalizeEvidenceOffer,factKey,serviceFromEvidence,normalizeWeeklyRange,weeklyEntryEvidence,sameMealFacts,sameMenuItemFacts,hasUnresolvedUncertainty,withoutAbsentPriceNotes} from './evidence.js';
 import {isFullDayClosure} from '../../src/lib/special-closure.js';
 import {hoursEnabled,hoursReplayEnabled,replayHoursPost,runHoursPipeline} from './temporary-hours.js';
 import {HOURS_EXTRACT_DETAIL} from './temporary-hours-store.js';
@@ -859,7 +859,7 @@ async function processImportAttempt(env, record, raw, {window,modelId,dailyLimit
       });
     }
     const validation=result.verificationConflict
-      ? {candidateJson:null,validationResult:'rejected',validationReason:'Conflicting image verification; nothing published'}
+      ? {candidateJson:null,validationResult:'rejected',validationReason:IMAGE_VERIFICATION_CONFLICT}
       : validateExtraction(result.extractedJson,env.SPECIALS_EVIDENCE_VERSION==='2',window);
     // Preserve raw AI output for audit; a separate candidate flag fences delivery.
     if (result.deliveryConflict && validation.candidateJson) {

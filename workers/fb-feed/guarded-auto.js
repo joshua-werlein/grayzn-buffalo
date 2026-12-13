@@ -9,7 +9,7 @@ import {isFullDayClosure} from '../../src/lib/special-closure.js';
 import {reconcilePosterEvidence,validateWeeklyLunch,applySharedWeeklyLunchPrice,validateMexicanNight,canonicalizeSlotContent,singleDayLunchEvidence,singleDayLunchEvidenceV2,MEXICAN_NIGHT_SHAPE_ERROR} from './reconcile.js';
 import {parserVersionFor} from './classify.js';
 import {soupGroupId,blankSoupGroup} from '../../src/lib/daily-soup.js';
-import {normalizeWeeklyRange,printedWeeklyRanges,weeklyEntryEvidence,factKey,sameOffer,analyzeDailyEvidence,hasPrintedPrice,noActionableSpecials} from './evidence.js';
+import {IMAGE_VERIFICATION_CONFLICT,normalizeWeeklyRange,printedWeeklyRanges,weeklyEntryEvidence,factKey,sameOffer,analyzeDailyEvidence,hasPrintedPrice,noActionableSpecials} from './evidence.js';
 import {approvalEvents,staffConfirmedCandidate} from './staff-review.js';
 import {eventSourceIndexes} from './event-store.js';
 import {verifiedPostTimes} from './graph.js';
@@ -168,11 +168,15 @@ export async function reconcileToday(env,{sourceIds,today,weekday,inspectOnly=fa
     let recoveredReliable=false;
     try {
       const repaired=singleDayLunchEvidenceV2(c);
+      // A disputed event can be reread as a one-day lunch. Even an
+      // unpriced V2 recovery is daily evidence, never a verified repair.
+      const conflict=s.validation_reason===IMAGE_VERIFICATION_CONFLICT;
+      if (conflict && repaired) recoveredDaily=true;
       // Re-evaluate deterministic factual rejections only. A valid first answer
       // cannot stand in for failed verification, repair, or exhausted AI calls.
       const factual=String(s.validation_reason??'').split(/;\s*/).every(reason=>
         /^(?:offer \d+: )?(?:Meal facts differ from original evidence|Uncertain extracted offer)$/.test(reason));
-      const daily=env.SPECIALS_VERIFICATION_STRATEGY==='always'?null:repaired??(factual&&env.SPECIALS_EVIDENCE_VERSION==='2'&&Array.isArray(c?.offers)&&!('type' in c)?c:null);
+      const daily=conflict||env.SPECIALS_VERIFICATION_STRATEGY==='always'?null:repaired??(factual&&env.SPECIALS_EVIDENCE_VERSION==='2'&&Array.isArray(c?.offers)&&!('type' in c)?c:null);
       recoveredReliable=!!daily && !analyzeDailyEvidence(daily,{allowUnpriced:true}).issues.some(i=>i.reason!=='Service not established by evidence');
     } catch { /* Invalid original evidence remains rejected. */ }
     const dedicated=['weekly-lunch','mexican-night'].includes(c?.type) && !('offers' in c) && !recoveredDaily;
