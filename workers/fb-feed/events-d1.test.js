@@ -27,7 +27,10 @@ function friday(t,mode) {
     else f.state.posts.push({...f.state.posts[0],id,created_time:created,updated_time:created,...extra});
   };
   return {...f,post,
-    addNight:()=>post('night','2026-10-23T15:00:53-05:00',nightRaw,'2026-10-23T20:02:14.635Z'),
+    // Isolate event alerts from the historical price discrepancy. Use a
+    // control with the two mains and an exact repeat only. Retain the real
+    // three-way conflict as a separate cross-service case below.
+    addNight:(candidate={...nightRaw,offers:nightRaw.offers.filter((_,i)=>i!==3)})=>post('night','2026-10-23T15:00:53-05:00',candidate,'2026-10-23T20:02:14.635Z'),
     addBrewers:(candidate=brewersRaw,id='brewers',at='2026-10-23T20:15:08.911Z',created='2026-10-23T15:13:45-05:00')=>post(id,created,candidate,at),
     events:()=>f.sql('SELECT * FROM special_events ORDER BY created_at,id'),
     offers:id=>f.sql('SELECT content FROM special_event_offers WHERE event_id=? ORDER BY position',id).map(o=>o.content),
@@ -434,4 +437,16 @@ test('schema: offers stay within 1-4 positions and 150 characters; source posts 
   assert.throws(()=>f.sql("INSERT INTO special_event_offers(event_id,position,content) VALUES('evt:a',1,?)",'x'.repeat(151)),/CHECK/);
   assert.throws(()=>f.sql("INSERT INTO special_events(id,title,event_date,status,origin,date_basis) VALUES('bad','T','2026-10-23','review','manual','manual')"),/CHECK/);
   assert.throws(()=>f.sql("INSERT INTO special_events(id,title,event_date,status,origin,date_basis,start_time,end_time) VALUES('evt:t','T','2026-10-23','review','manual','manual','14:00','11:00')"),/CHECK/);
+});
+
+test('actual Oct 23 Nightly price hold does not block an independent game event or mutate daytime slots',async t=>{
+  const f=friday(t,'AUTO');
+  await f.run();
+  const meals=service=>f.sql("SELECT s.* FROM special_slots s JOIN special_groups g ON g.id=s.group_id WHERE g.collection_id='auto-week' AND g.day_of_week=5 AND g.service=? ORDER BY s.position",service);
+  const saved=meals('all-day');
+  f.addNight(nightRaw);await f.run();f.addBrewers();await f.run();
+  assert.equal(f.events().length,1);
+  assert.equal(f.events()[0].status,'published');
+  assert.deepEqual(meals('all-day'),saved);
+  assert.equal(meals('nightly').filter(s=>s.content).length,2);
 });

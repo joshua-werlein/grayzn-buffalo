@@ -207,9 +207,9 @@ export function analyzeDailyEvidence(value,{allowUnpriced=false,allowRetail=fals
     poster_evidence:value.poster_evidence,offers,issues};
 }
 
-// Friday Nightly displays up to four specials (October 23 approval); Monday two.
-const capacityOf=(service,weekday)=>service==='lunch'||service==='soup'?1:service==='all-day'?2
-  :[0,2,6].includes(weekday)?0:weekday===5?4:weekday===1?2:1;
+// Tuesday's Nightly position belongs to the separate Mexican Night workflow.
+export const capacityOf=(service,weekday)=>service==='lunch'||service==='soup'?1:service==='all-day'?2
+  :[0,2,6].includes(weekday)?0:[1,5].includes(weekday)?2:1;
 // Printed evidence positively placing a whole poster on another day. Such a
 // post cannot conflict with today's offers, so it is excluded rather than
 // blocking them. Unreadable or self-contradictory day evidence still blocks.
@@ -352,19 +352,30 @@ function houseLayout(p,isExplicitToday,weekday,known,explicit,verifiedSameDay=fa
     const repeat=meals.map(i=>!p.issues.some(issue=>issue.index===i&&issue.reason!=='Service not established by evidence')
       && known.some(k=>sameMealIdentity(k,p.offers[i].content)));
     const repeats=meals.filter((_,k)=>repeat[k]);
-    // Friday Night Specials (October 16 and 23 template): every priced meal
-    // under the printed "Friday Night" heading is a Nightly special, including
-    // a night-priced version of an All Day dish, except an identical repeat of
-    // today's verified All Day offer. Today's All Day evidence is required so a
-    // repeat can be recognized; more Nightly specials than Friday's four slots
-    // hold the whole poster rather than dropping any.
-    if(weekday===5 && isExplicitToday===true && known.length && headingNames(p,/\bfriday\s+night\b/i)) {
-      const night=meals.filter((_,k)=>!repeat[k]).length;
-      if(night && night<=capacity)return agree(meals.map((_,k)=>repeat[k]?'all-day':'nightly'));
+    // A different price alone cannot establish a new Nightly offer.
+    // Keep every other fact and the number and location of prices intact.
+    // Compare the same closed set of dish-word permutations with amounts
+    // masked only for conflict detection. Never publish the masked text.
+    const sameDish=(a,b)=>sameMealIdentity(a.replace(pricePattern(),'$0'),b.replace(pricePattern(),'$0'));
+    const changed=meals.filter((i,k)=>!repeat[k] && explicit[i]==='unknown'
+      && hasPrintedPrice(p.offers[i].content) && known.some(value=>sameDish(value,p.offers[i].content)));
+    const remaining=meals.length-repeats.length;
+    const friday=weekday===5 && isExplicitToday && known.length && headingNames(p,/\bfriday\s+night\b/i);
+    if(changed.length && (friday || remaining<=capacity)) {
+      // Isolate one disagreement only when every other row is independently
+      // accounted for. A different sandwich or multiple disputed prices hold.
+      if(!friday || changed.length!==1 || remaining-1>capacity ||
+        p.issues.some(v=>v.index===changed[0] && v.reason!=='Service not established by evidence')) return null;
+      const dishes=meals.map(i=>p.offers[i].content);
+      if(dishes.some((a,i)=>dishes.slice(i+1).some(b=>sameDish(a,b))) || !meals.every((i,k)=>explicit[i]==='unknown' ||
+        explicit[i]===(repeat[k]?'all-day':'nightly'))) return null;
+      if(remaining>capacity) {
+        const day=known.filter((a,i)=>!known.slice(0,i).some(b=>sameDish(a,b)));
+        if(meals.length!==4 || repeats.length!==1 || !known.every(hasPrintedPrice) || day.length!==2) return null;
+      }
+      return new Map(meals.map((i,k)=>[i,i===changed[0]?'held-night-price':repeat[k]?'all-day':'nightly']));
     }
-    // The established Monday/Friday layouts below pair exactly two night meals.
-    const pair=[1,5].includes(weekday)?2:capacity;
-    if(repeats.length && meals.length-repeats.length===pair)
+    if((friday && remaining>0 && remaining<=capacity) || (repeats.length && remaining===capacity))
       return agree(meals.map((_,k)=>repeat[k]?'all-day':'nightly'));
     // A supported dated house layout can establish its Nightly prefix even if
     // a trailing All Day reading needs review. Never infer over an explicit
@@ -372,7 +383,7 @@ function houseLayout(p,isExplicitToday,weekday,known,explicit,verifiedSameDay=fa
     const name=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][weekday];
     const dish=s=>factKey(s).split(' with ')[0].replace(/\bprice\d+c\b/g,'')
       .replace(/\bon (rye|wheat|white|sourdough) bread\b/g,'on $1').trim();
-    if([1,3,4,5].includes(weekday) && known.length && meals.length===capacity+2 && !p.joined_offers
+    if([1,3,4].includes(weekday) && known.length && meals.length===capacity+2 && !p.joined_offers
       && headingNames(p,new RegExp(String.raw`\b${name}\s+night\b`,'i'))
       && meals.slice(0,capacity).every(i=>['unknown','nightly'].includes(explicit[i])&&!known.some(k=>dish(k)===dish(p.offers[i].content)))
       && meals.slice(capacity).every(i=>['unknown','all-day'].includes(explicit[i])
@@ -382,13 +393,8 @@ function houseLayout(p,isExplicitToday,weekday,known,explicit,verifiedSameDay=fa
           .some(text=>dish(text)===dish(p.offers[j].content))))) {
       return new Map(meals.flatMap((i,k)=>k<capacity?[[i,'nightly']]:repeat[k]?[[i,'all-day']]:[]));
     }
-    // Monday/Friday four-offer night poster with no known All Day pair: two
-    // night meals, then the two All Day meals. Only as printed: after variants
-    // were joined, the last two meals are not known to be the All Day pair.
-    if([1,5].includes(weekday) && meals.length===4 && !known.length && !p.joined_offers
-      && headingNames(p,new RegExp(String.raw`\b${weekday===1?'monday':'friday'}\s+night\b`,'i')))
-      return agree(['nightly','nightly','all-day','all-day']);
-    if(!repeats.length && meals.length===pair) return agree(meals.map(()=>'nightly'));
+    // A four-row heading alone cannot establish which rows belong to All Day.
+    if(!repeats.length && meals.length===capacity) return agree(meals.map(()=>'nightly'));
     return null;
   }
   // A single-service heading covering no more meals than that service holds.
@@ -552,28 +558,42 @@ export function planDailyEvidence(candidates,weekday,{validateDay,canonicalize,t
   };
   const knownFrom=source=>known.filter(k=>k.source!==source).map(k=>k.content);
   const resolve=s=>{
-    const layout=houseLayout(s.p,s.isExplicitToday,weekday,knownFrom(s.source),s.explicit,verifiedSameDaySources.has(s.source));
-    return s.explicit.map((service,i)=>{
+    const own=known.filter(k=>k.source===s.source).map(k=>k.content);
+    const prior=knownFrom(s.source);
+    const explicit=s.explicit.map((service,i)=>!sectionResults[s.source] && service==='nightly' && !contentIssue(s.p,i)
+      && prior.some(k=>sameMealIdentity(k,s.p.offers[i].content))?'all-day':service);
+    const layout=houseLayout(s.p,s.isExplicitToday,weekday,[...prior,...own],explicit,verifiedSameDaySources.has(s.source));
+    return explicit.map((service,i)=>{
       if(service==='soup') return 'soup';
+      // A second printing on the very same poster is already represented
+      // by its explicitly labelled All Day row. It consumes no extra slot.
+      if((s.explicit[i]==='nightly' || (service==='unknown' && headingService(s.p)==='nightly'))
+        && !contentIssue(s.p,i) && own.some(k=>sectionResults[s.source]
+          ?displayKey(k)===displayKey(s.p.offers[i].content):sameMealIdentity(k,s.p.offers[i].content))) return null;
       if(sectionResults[s.source]){
         if(service==='nightly' && knownFrom(s.source).some(k=>displayKey(k)===displayKey(s.p.offers[i].content)))return 'all-day';
         return service;
       }
+      if(service==='unknown' && layout?.get(i)==='held-night-price') {
+        // One independently identified evening price differs. Audit that
+        // source once, without proposing a price or contesting daytime slots.
+        unresolvedTargets.push({source:s.source,service:'unknown',position:i+1,content:'',
+          reason:'Evening price differs from verified All Day offer'});
+        return null;
+      }
       if(service==='unknown' && layout?.has(i)) return layout.get(i);
       // Established automation may identify an exact repeat; defaults never establish facts.
       if(service==='unknown' && !contentIssue(s.p,i) && knownFrom(s.source).some(k=>sameMealIdentity(k,s.p.offers[i].content))) return 'all-day';
-      // Friday's four Nightly slots never repeat an identical All Day offer,
-      // even one labelled with night evidence: All Day already covers the night.
-      if(weekday===5 && service==='nightly' && !contentIssue(s.p,i)
-        && knownFrom(s.source).some(k=>sameMealIdentity(k,s.p.offers[i].content))) return 'all-day';
       return service;
     });
   };
-  // Same-cron repeats: verified All Day offers from posters NOT headed as night
-  // posters identify identical repeats on this run's night posters.
-  for(const s of sources) if(headingService(s.p)!=='nightly') {
-    s.services=resolve(s);
-    s.services.forEach((service,i)=>{if(service==='all-day' && !contentIssue(s.p,i)) known.push({content:s.p.offers[i].content,source:s.source});});
+  // Gather independently identified All Day rows before routing evening
+  // offers, including explicitly labelled rows on mixed-service posters.
+  for(const s of sources) {
+    if(headingService(s.p)!=='nightly' && !s.explicit.includes('nightly')) s.services=resolve(s);
+    (s.services??s.explicit).forEach((service,i)=>{
+      if(service==='all-day' && !contentIssue(s.p,i)) known.push({content:s.p.offers[i].content,source:s.source});
+    });
   }
   for(const s of sources) if(!s.services) s.services=resolve(s);
 
@@ -587,7 +607,7 @@ export function planDailyEvidence(candidates,weekday,{validateDay,canonicalize,t
   for(const {source,p,services} of sources) {
     const positions=new Map(),sourceItems=new Map(),placedAt=[];
     services.forEach((service,i)=>{
-      if(['unknown','conflict'].includes(service)) return;
+      if(service===null || ['unknown','conflict'].includes(service)) return;
       const pos=(positions.get(service)??0)+1;positions.set(service,pos);placedAt[i]=pos;
     });
     const unresolved=services.flatMap((service,i)=>['unknown','conflict'].includes(service)?[i]:[]);
@@ -599,7 +619,7 @@ export function planDailyEvidence(candidates,weekday,{validateDay,canonicalize,t
       reason:contentIssue(p,i)?.reason??(services[i]==='conflict'?'Conflicting offer service evidence':'Service not established by evidence')}));
     for(let i=0;i<p.offers.length;i++) {
       const service=services[i];
-      if(['unknown','conflict'].includes(service)) continue;
+      if(service===null || ['unknown','conflict'].includes(service)) continue;
       const o=p.offers[i],pos=placedAt[i],capacity=capacityOf(service,weekday);
       const hold=reason=>{
         const target={source,service,position:pos,content:'',reason};

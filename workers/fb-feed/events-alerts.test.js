@@ -55,7 +55,10 @@ function friday(t,modes) {
     f.state.posts.push({...f.state.posts[0],id,created_time:created,updated_time:created});
   };
   return {...f,
-    addNight:()=>post('night','2026-10-23T15:00:53-05:00',nightRaw,'2026-10-23T20:02:14.635Z'),
+    // Isolate event alerts from the historical price discrepancy. Use a
+    // control with the two mains and an exact repeat only. Retain the real
+    // three-way conflict as a separate cross-service case below.
+    addNight:(candidate={...nightRaw,offers:nightRaw.offers.filter((_,i)=>i!==3)})=>post('night','2026-10-23T15:00:53-05:00',candidate,'2026-10-23T20:02:14.635Z'),
     addBrewers:()=>post('brewers','2026-10-23T15:13:45-05:00',brewersRaw,'2026-10-23T20:15:08.911Z')};
 }
 
@@ -76,7 +79,7 @@ test('events AUTO + alerts: the Brewers poster publishes automatically and raise
   assert.equal(f.sent.length,0);
   // Friday's regular Nightly specials and the morning delivery evidence still publish.
   const nightly=f.q("SELECT s.content FROM special_slots s JOIN special_groups g ON g.id=s.group_id WHERE g.collection_id='auto-week' AND g.day_of_week=5 AND g.service='nightly' AND s.content<>'' ORDER BY s.position");
-  assert.equal(nightly.length,3); // The real October 23 poster printed three; capacity is four.
+  assert.equal(nightly.length,2);
   assert.ok(!nightly.some(s=>/pulled pork/i.test(s.content)));
   // Delivery published from the morning poster, then expired at 1:30 PM (final crons run ~3:47 PM).
   assert.deepEqual(f.morningDelivery,[{active:1,day:'2026-10-23'}]);
@@ -183,4 +186,13 @@ test('alerts OBSERVE with events AUTO records incidents but never constructs a t
   assert.equal(f.incidents()[0].dispatch_state,'ready');
   assert.ok(!f.state.calls.slice(calls).some(u=>u.hostname==='api.resend.com'));
   assert.equal(f.sent.length,0);
+});
+
+test('actual Oct 23 price conflict raises one daily alert, independent Brewers event remains published',async t=>{
+  const f=friday(t,{events:'AUTO'});
+  await f.run();f.addNight(nightRaw);await f.run();f.addBrewers();await f.run();
+  f.advance(ALERT_GRACE_MS+60000);await f.run();f.advance(60000);await f.run();
+  assert.deepEqual(f.events(),[{status:'published',origin:'automation'}]);
+  assert.deepEqual(f.attention(),[{scope:'daily',code:'publication_blocked'}]);
+  assert.deepEqual(f.sent.map(m=>m.code),['publication_blocked']);
 });
