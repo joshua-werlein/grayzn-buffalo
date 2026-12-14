@@ -8,12 +8,13 @@ import {loadTs} from './load-ts.mjs';
 const image=readFileSync(new URL('../public/logo-ink-600.webp',import.meta.url));
 for(const route of ['menu-photo','welcome-photo']) {
   const {POST}=loadTs(`src/pages/api/${route}.ts`);
+  const previous=(route==='menu-photo'?'menu/1/':'welcome/')+'12345678-1234-4234-8234-123456789abc.webp';
   function setup({full=image,thumb=image,mime='image/webp',failure}={}) {
     const calls={puts:[],writes:0,deletes:[]};
     const env={...adminSessionEnv(),PHOTOS:{
       put:async(key,bytes)=>{if(failure==='r2')throw Error('private provider credential marker');calls.puts.push({key,bytes});},
       delete:async key=>{calls.deletes.push(key);},
-    },DB:{prepare:()=>({bind(){return this;},first:async()=>({photo_key:'welcome/old.webp'}),
+    },DB:{prepare:()=>({bind(){return this;},first:async()=>({photo_key:previous}),
       run:async()=>{if(failure==='d1')throw Error('private database diagnostic marker');calls.writes++;return {meta:{changes:1}};},
     })}};
     const form=new FormData();form.set('id','1');form.set('slot','1');
@@ -31,7 +32,7 @@ for(const route of ['menu-photo','welcome-photo']) {
     const f=setup();const response=await f.send();assert.equal(response.status,200);
     assert.equal((await response.json()).ok,true);assert.equal(f.calls.puts.length,2);assert.equal(f.calls.writes,1);
     for(const entry of f.calls.puts)assert.deepEqual(Buffer.from(entry.bytes),image);
-    assert.equal(f.calls.deletes.length,2);
+    assert.deepEqual(f.calls.deletes,[previous,previous.replace('.webp','@600.webp')]);
   });
   for(const failure of ['r2','d1'])test(`${route}: unexpected ${failure} errors are generic and never delete prior photos`,async()=>{
     const f=setup({failure});const response=await f.send();assert.equal(response.status,500);

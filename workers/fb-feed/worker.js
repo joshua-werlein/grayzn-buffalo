@@ -136,9 +136,15 @@ async function versionToken(value) {
 export function imageKey(postId, token, extension) {
   return `facebook/${postId.replace(/[^A-Za-z0-9_-]/g, '_')}-${token}.${extension}`;
 }
+// A shared R2 binding can access other namespaces. Check the returned key
+// at every boundary, including legacy KV reads and paginated cleanup.
+const feedKey = key => typeof key === 'string' &&
+  /^facebook\/(?:\d{4}-\d{2}-\d{2}\/)?[A-Za-z0-9_-]+\.(?:jpg|png|webp|gif|bin)$/.test(key);
+const importKey = key => typeof key === 'string' &&
+  /^special-imports\/(?:\d{4}-\d{2}-\d{2}\/)?[A-Za-z0-9_-]+\.(?:jpg|png|webp|gif|bin)$/.test(key);
 function imageKeyFromPost(post) {
-  if (typeof post.imageKey === 'string' && post.imageKey.startsWith('facebook/')) return post.imageKey;
-  if (typeof post.imageUrl === 'string' && post.imageUrl.startsWith('/img/facebook/')) return post.imageUrl.slice('/img/'.length);
+  if (feedKey(post.imageKey)) return post.imageKey;
+  if (typeof post.imageUrl === 'string' && post.imageUrl.startsWith('/img/') && feedKey(post.imageUrl.slice(5))) return post.imageUrl.slice(5);
   return null;
 }
 function emptyFeed() {
@@ -179,19 +185,25 @@ function safePostId(postId) {
 function belongsToLivePost(key, livePostIds) {
   return Array.from(livePostIds).some((postId) => {
     const base = `facebook/${safePostId(postId)}`;
-    return key.startsWith(`${base}-`) || key.startsWith(`${base}.`);
+    return key === base || key.startsWith(`${base}-`) || key.startsWith(`${base}.`);
   });
 }
 
 async function pruneFeedImages(env, protectedPosts, now) {
   const livePostIds = new Set(protectedPosts.map((post) => post.id));
   const protectedKeys = new Set(protectedPosts.map(imageKeyFromPost).filter(Boolean));
+  // Extensionless legacy objects participate in retention only, never serving.
+  for (const post of protectedPosts) {
+    if (typeof post.imageKey === 'string') protectedKeys.add(post.imageKey);
+    if (typeof post.imageUrl === 'string' && post.imageUrl.startsWith('/img/')) protectedKeys.add(post.imageUrl.slice(5));
+  }
   let cursor;
   do {
     const page = await env.PHOTOS.list({ prefix: 'facebook/', cursor });
     // Keep every version for posts still in the feed. This preserves local
     // cache compatibility when a post image refreshes to a new versioned key.
     const staleKeys = page.objects.filter((object) =>
+      typeof object.key === 'string' && (feedKey(object.key) || /^facebook\/[A-Za-z0-9_-]+$/.test(object.key)) &&
       !protectedKeys.has(object.key) && !belongsToLivePost(object.key, livePostIds) &&
       // Also protect recent uploads that are not yet visible in a KV reader.
       new Date(object.uploaded).getTime() <= now - IMAGE_RETENTION_MS,
@@ -218,9 +230,10 @@ function publicFeed(feed, now = new Date()) {
 
   return {
     updatedAt: feed.updatedAt,
-    posts: (feed.posts ?? []).map(({ imageKey: _imageKey, imageSourceVersion: _imageSourceVersion, ...post }) => ({
-      ...post,
-      postedLabel: postedLabel(post.createdTime, now),
+    posts: (feed.posts ?? []).map(({id, message, createdTime, permalinkUrl, imageUrl}) => ({
+      id, message, createdTime, permalinkUrl,
+      imageUrl: imageKeyFromPost({imageUrl}) ? imageUrl : null,
+      postedLabel: postedLabel(createdTime, now),
     })),
   };
 }
@@ -440,6 +453,7 @@ const AI_COUNT_SQL = `(SELECT count(*) FROM special_import_events WHERE event_ty
     AND NOT EXISTS(SELECT 1 FROM special_import_events e WHERE e.import_id=i.id AND e.event_type='extract'))`;
 
 async function runAiExtraction(env, imageR2Key, caption, modelId, budget) {
+  if (!importKey(imageR2Key)) return {extractedJson:null,imageMissing:true};
   const r2Object = await env.PHOTOS.get(imageR2Key);
   if (!r2Object) return {extractedJson:null,imageMissing:true};
   const image = `data:${r2Object.httpMetadata?.contentType ?? 'image/jpeg'};base64,${await arrayBufferToBase64(await r2Object.arrayBuffer())}`;
@@ -818,7 +832,9 @@ async function pruneImportImages(env) {
     const page = await env.PHOTOS.list({ prefix: 'special-imports/', cursor });
     await Promise.all(
       page.objects
-        .filter((obj) => new Date(obj.uploaded).getTime() < cutoff)
+        .filter((obj) => typeof obj.key === 'string' &&
+          (importKey(obj.key) || /^special-imports\/[A-Za-z0-9_-]+$/.test(obj.key)) &&
+          new Date(obj.uploaded).getTime() < cutoff)
         .map((obj) => env.PHOTOS.delete(obj.key)),
     );
     cursor = page.truncated ? page.cursor : undefined;

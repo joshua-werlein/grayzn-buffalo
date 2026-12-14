@@ -1,7 +1,7 @@
 import { runtimeEnv } from '../../lib/runtime-env';
 import type { APIRoute } from 'astro';
 import { isAuthed } from '../../lib/auth';
-import { thumbKey } from '../../lib/db';
+import { dropUpload, isUploadKey, thumbKey } from '../../lib/photo-keys';
 import { isWebpUpload } from '../../lib/photo-upload';
 import { BodyTooLarge, readFormData } from '../../lib/request-body';
 
@@ -12,11 +12,6 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
   status,
   headers: { 'content-type': 'application/json' },
 });
-
-async function dropPhoto(env: any, key: string | null | undefined) {
-  if (!key || !env.PHOTOS) return;
-  await Promise.allSettled([env.PHOTOS.delete(key), env.PHOTOS.delete(thumbKey(key))]);
-}
 
 const slotFrom = (form: FormData) => {
   const slot = Number(form.get('slot'));
@@ -71,7 +66,7 @@ export const POST: APIRoute = async ({ request, cookies, locals }) => {
       await env.DB.prepare(
         'INSERT INTO welcome_photos (slot, photo_key, alt, caption, orientation) VALUES (?1, NULL, ?2, ?3, ?4) ON CONFLICT(slot) DO UPDATE SET photo_key = NULL, alt = ?2, caption = ?3, orientation = ?4'
       ).bind(slot, alt, caption, orientation).run();
-      await dropPhoto(env, previous?.photo_key);
+      await dropUpload(env, previous?.photo_key, 'welcome');
       return json({ ok: true, removed: true, message: 'Photo removed.' });
     }
 
@@ -92,6 +87,7 @@ export const POST: APIRoute = async ({ request, cookies, locals }) => {
     }
 
     const key = `welcome/${crypto.randomUUID()}.webp`;
+    if (!isUploadKey(key, 'welcome')) throw new Error('Invalid welcome photo key');
     const meta = { httpMetadata: { contentType: 'image/webp' } };
 
     // Write both new objects before D1 points at them; a failure can only
@@ -101,7 +97,7 @@ export const POST: APIRoute = async ({ request, cookies, locals }) => {
     await env.DB.prepare(
       'INSERT INTO welcome_photos (slot, photo_key, alt, caption, orientation) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(slot) DO UPDATE SET photo_key = ?2, alt = ?3, caption = ?4, orientation = ?5'
     ).bind(slot, key, alt, caption, orientation).run();
-    await dropPhoto(env, previous?.photo_key);
+    await dropUpload(env, previous?.photo_key, 'welcome');
 
     return json({
       ok: true,

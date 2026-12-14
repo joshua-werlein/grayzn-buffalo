@@ -1,7 +1,7 @@
 import { runtimeEnv } from '../../lib/runtime-env';
 import type { APIRoute } from 'astro';
 import { isAuthed } from '../../lib/auth';
-import { thumbKey } from '../../lib/db';
+import { dropUpload, isUploadKey, thumbKey } from '../../lib/photo-keys';
 import { isWebpUpload } from '../../lib/photo-upload';
 import { BodyTooLarge, readFormData } from '../../lib/request-body';
 
@@ -24,16 +24,6 @@ const json = (body: unknown, status = 200) =>
     headers: { 'content-type': 'application/json' },
   });
 
-/** Remove both variants. Never throws — an orphaned object is not worth
- *  failing the request over. */
-async function dropPhoto(env: any, key: string | null | undefined) {
-  if (!key || !env.PHOTOS) return;
-  await Promise.allSettled([
-    env.PHOTOS.delete(key),
-    env.PHOTOS.delete(thumbKey(key)),
-  ]);
-}
-
 export const POST: APIRoute = async ({ request, cookies, locals }) => {
   const env = runtimeEnv(locals);
 
@@ -54,7 +44,7 @@ export const POST: APIRoute = async ({ request, cookies, locals }) => {
         : json({ ok: false, error: 'That upload could not be read. Reload the page and try again.' }, 400);
     }
     const id = Number(f.get('id'));
-    if (!Number.isInteger(id) || id <= 0) {
+    if (!Number.isSafeInteger(id) || id <= 0) {
       return json({ ok: false, error: 'That item could not be found. Reload the page.' }, 400);
     }
 
@@ -62,7 +52,7 @@ export const POST: APIRoute = async ({ request, cookies, locals }) => {
     if (f.get('remove') === '1') {
       const row: any = await env.DB.prepare('SELECT photo_key FROM items WHERE id = ?1').bind(id).first();
       await env.DB.prepare("UPDATE items SET photo_key = NULL, photo_orientation = 'portrait' WHERE id = ?1").bind(id).run();
-      await dropPhoto(env, row?.photo_key);
+      await dropUpload(env, row?.photo_key, id);
       return json({ ok: true, removed: true, message: 'Photo removed.' });
     }
 
@@ -87,6 +77,7 @@ export const POST: APIRoute = async ({ request, cookies, locals }) => {
     const previous: any = await env.DB.prepare('SELECT photo_key FROM items WHERE id = ?1').bind(id).first();
     const orientation = photoOrientation(f);
     const key = `menu/${id}/${crypto.randomUUID()}.webp`;
+    if (!isUploadKey(key, id)) throw new Error('Invalid menu photo key');
     const meta = { httpMetadata: { contentType: 'image/webp' } };
 
     // Write new, point the row at it, then clean up the old. In that order a
@@ -94,7 +85,7 @@ export const POST: APIRoute = async ({ request, cookies, locals }) => {
     await env.PHOTOS.put(key, fullBytes, meta);
     await env.PHOTOS.put(thumbKey(key), thumbBytes, meta);
     await env.DB.prepare('UPDATE items SET photo_key = ?1, photo_orientation = ?2 WHERE id = ?3').bind(key, orientation, id).run();
-    await dropPhoto(env, previous?.photo_key);
+    await dropUpload(env, previous?.photo_key, id);
 
     return json({
       ok: true,

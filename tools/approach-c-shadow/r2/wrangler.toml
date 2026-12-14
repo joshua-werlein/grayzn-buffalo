@@ -1,0 +1,23 @@
+name = "grayzn-passive-preservation"
+main = "worker.mjs"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+upload_source_maps = false
+
+# Explicitly inert, even if a schedule existed before a rollback.
+[triggers]
+crons = []
+
+[vars]
+PRESERVATION = "OFF"
+
+[[r2_buckets]]
+binding = "PHOTOS"
+bucket_name = "grayzn-photos"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "grayzn-db"
+database_id = "c998bfd4-7031-4ae2-9eea-df86f16ddb15"

@@ -1,3 +1,4 @@
+import { isImportPhotoKey } from '../../../lib/photo-keys';
 import { runtimeEnv } from '../../../lib/runtime-env';
 import type { APIRoute } from 'astro';
 import { isAuthed } from '../../../lib/auth';
@@ -28,8 +29,7 @@ export const GET: APIRoute = async ({ params, locals, cookies }) => {
   }
 
   const key = params.key ?? '';
-  // Only serve special-imports/ keys; block traversal and general bucket access.
-  if (!key.startsWith('special-imports/') || key.includes('..') || key.includes('\0')) {
+  if (!isImportPhotoKey(key)) {
     return new Response('Not found', { status: 404, headers: NO_STORE });
   }
 

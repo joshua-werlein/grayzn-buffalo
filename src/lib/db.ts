@@ -1,3 +1,4 @@
+import { isUploadKey } from './photo-keys';
 import menuBaseline from '../data/menu-baseline.json';
 import { chicagoCalendarDate, isIsoCalendarDate } from './weekly-specials';
 // D1 helpers with graceful fallback so dev/build works before provisioning.
@@ -5,7 +6,11 @@ export type PhotoOrientation = 'portrait' | 'square' | 'landscape';
 export type Item = { id: number; category_id: number; name: string; description: string; sort: number; active: number; photo_key: string | null; late_night: number; photo_orientation?: PhotoOrientation };
 export type Category = { id: number; name: string; sort: number; subtitle?: string; note?: string };
 export type WelcomePhoto = { slot: number; photo_key: string | null; alt: string; caption: string; orientation: PhotoOrientation };
-export const thumbKey = (key: string) => key.replace(/\.webp$/, '@600.webp');
+export { thumbKey } from './photo-keys';
+
+export function menuItemWithPhoto(item: Item): Item {
+  return isUploadKey(item.photo_key, item.id) ? item : { ...item, photo_key: null };
+}
  
 // Emergency fallback uses the verified production recovery snapshot.
 const FALLBACK_CATEGORIES: Category[] = menuBaseline.categories;
@@ -21,9 +26,9 @@ export async function getMenu(env: any): Promise<{ categories: Category[]; items
   try {
     const cats = await env.DB.prepare(`SELECT ${CATEGORY_COLUMNS} FROM categories ORDER BY sort, id`).all();
     const items = await env.DB.prepare(`SELECT ${ITEM_COLUMNS} FROM items WHERE active = 1 ORDER BY category_id, sort, id`).all();
-    if (cats.results?.length) return { categories: cats.results as Category[], items: (items.results ?? []) as Item[] };
+    if (cats.results?.length) return { categories: cats.results as Category[], items: (items.results ?? []).map(menuItemWithPhoto) };
   } catch {}
-  return { categories: FALLBACK_CATEGORIES, items: FALLBACK_ITEMS.filter(item => item.active === 1) };
+  return { categories: FALLBACK_CATEGORIES, items: FALLBACK_ITEMS.filter(item => item.active === 1).map(menuItemWithPhoto) };
 }
 
 const FALLBACK_WELCOME_PHOTOS: WelcomePhoto[] = [1, 2, 3, 4].map((slot) => ({
@@ -45,7 +50,7 @@ export async function getWelcomePhotos(env: any): Promise<WelcomePhoto[]> {
       return row
         ? {
             slot: fallback.slot,
-            photo_key: typeof row.photo_key === 'string' ? row.photo_key : null,
+            photo_key: isUploadKey(row.photo_key, 'welcome') ? row.photo_key : null,
             alt: typeof row.alt === 'string' ? row.alt : '',
             caption: typeof row.caption === 'string' ? row.caption : '',
             orientation: row.orientation === 'landscape' || row.orientation === 'square' ? row.orientation : 'portrait',

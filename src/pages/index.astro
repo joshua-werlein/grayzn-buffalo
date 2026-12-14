@@ -986,6 +986,8 @@ const welcomePhotoSlots = Array.from({ length: welcomeSlotCount }, (_, slotIndex
 </style>
 
 <script>
+  import { facebookPhotoUrl } from '../lib/photo-keys';
+
   document.addEventListener('error', (event) => {
     const image = event.target;
     if (!(image instanceof HTMLImageElement) || !image.matches('.photo img')) return;
@@ -1191,7 +1193,7 @@ const welcomePhotoSlots = Array.from({ length: welcomeSlotCount }, (_, slotIndex
       for (const post of payload.posts.slice(0, 4)) {
         if (!post?.permalinkUrl) continue;
 
-        const imageUrl = typeof post.imageUrl === 'string' ? post.imageUrl.trim() : '';
+        const imageUrl = facebookPhotoUrl(post.imageUrl);
         const normalizedCaption = normalizeFacebookCaption(post.message);
         const rendersCaptionSheet = Boolean(imageUrl && normalizedCaption) || (!imageUrl && !normalizedCaption);
         const item = document.createElement('div');

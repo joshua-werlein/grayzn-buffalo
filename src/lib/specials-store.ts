@@ -1,3 +1,4 @@
+import { isImportPhotoKey } from './photo-keys';
 import { chicagoCalendarDate, isIsoCalendarDate, mondayForIsoDate, standardWeekEndDate } from './weekly-specials';
 import {composeMexicanItem,splitMexicanItem,assertPriceFreeMexicanDefault,MEXICAN_ITEM_LIMIT} from './mexican-item.js';
 import {isSoupGroup,soupGroupId} from './daily-soup.js';
@@ -186,7 +187,9 @@ export async function readImportCandidates(env: any): Promise<ImportCandidate[]>
        WHERE review_status='pending' AND processing_status IN ('staged','failed','skipped')
        ORDER BY fb_created_time DESC LIMIT 50`
     ).all();
-    return (results ?? []) as ImportCandidate[];
+    return (results ?? []).map((item: ImportCandidate) =>
+      isImportPhotoKey(item.image_r2_key) ? item : { ...item, image_r2_key: null }
+    );
   } catch { return []; }
 }
 

@@ -441,6 +441,44 @@ test('30-day-old import images are pruned; recent ones are kept', async (t) => {
   assert.equal(f.state.r2Objects.has(freshKey), true);
 });
 
+test('both cleanup jobs check each returned key even on a mixed bucket page', async t => {
+  const f = importFixture(t);
+  const other = ['approach-c-eval/001.bin', 'menu/1/item.webp', 'welcome/file.webp',
+    'facebook/../approach-c-eval/001.bin','special-imports/%2e%2e/001.bin'];
+  const stale = ['facebook/legacy','facebook/old.jpg','special-imports/2026-10-02/old.jpg',
+    'special-imports/legacy','special-imports/old.jpg'];
+  const recent = ['facebook/recent','special-imports/recent'];
+  const removed = [];
+  const prefixes = new Set();
+  f.env.PHOTOS.list = async ({prefix}) => {
+    prefixes.add(prefix);
+    return {truncated:false,objects:[...other,...stale,...recent].map(key=>({
+      key,uploaded:new Date(recent.includes(key) ? WITHIN_HOURS_MS : 0)}))};
+  };
+  f.env.PHOTOS.delete = async key => { removed.push(key); };
+  await f.run();
+  assert.deepEqual([...prefixes].sort(),['facebook/','special-imports/']);
+  assert.deepEqual(removed.sort(),stale);
+});
+
+test('the public feed projects only normal Facebook image URLs and no storage fields', async t => {
+  const f = refreshFixture(t);
+  const prior = Object.getOwnPropertyDescriptor(globalThis,'caches');
+  Object.defineProperty(globalThis,'caches',{configurable:true,value:{default:{
+    match:async()=>undefined, put:async()=>{}}}});
+  t.after(()=>prior ? Object.defineProperty(globalThis,'caches',prior) : delete globalThis.caches);
+  const good = '/img/facebook/2026-11-01/post-01.jpg';
+  const urls = [good,'/img/approach-c-eval/001.bin','/img/facebook/../approach-c-eval/001.bin',
+    '/img/facebook/%252e%252e%252fapproach-c-eval%252f001.bin'];
+  f.state.feed = {updatedAt:new Date(Date.now()).toISOString(),posts:urls.map(imageUrl=>({
+    imageUrl,createdTime:new Date(Date.now()).toISOString(),imageKey:'approach-c-eval/001.bin',
+    internal:'approach-c-eval/002.bin'}))};
+  const result = await (await worker.fetch(new Request('https://example.com/api/facebook-feed'),
+    f.env,{waitUntil(){}})).json();
+  assert.deepEqual(result.posts.map(p=>p.imageUrl),[good,null,null,null]);
+  assert.doesNotMatch(JSON.stringify(result),/approach-c-eval|internal|imageKey/);
+});
+
 test('import pipeline errors are isolated from the public feed refresh', async (t) => {
   const f = importFixture(t);
   f.env.DB.prepare = () => { throw new Error('D1 unavailable'); };
