@@ -1242,3 +1242,84 @@ test('November 10: Resend rejection of a Mexican Night alert is recorded, never 
   assert.equal((await readAlertHealth(f.env)).send_failures,1);
   f.advance(10*60000);await dispatchVerifiedAlerts(f.env,{send});assert.equal(calls,1);
 });
+
+// December 15, 2026 production: a Tuesday daily-specials poster whose caption also
+// says "Mexican Night" is classified to the mexican-night collection, but its validated
+// reading holds only daily offers. Daily publication succeeded; no Mexican Night menu
+// was ever posted, so no Mexican Night failure may be reported.
+const DEC15_CAPTION='Tuesday Specials! Tonight is Mexican Night 5-10. 🌮';
+const dec15Offer=(content,evidence,service_time='')=>({content,evidence,service_time,service_evidence:service_time,date_evidence:'',uncertainties:[]});
+const dec15Daily=()=>({day_of_week:2,day_evidence:'Tuesday',poster_evidence:'TUESDAY SPECIALS Delivery Available 11-1:30',offers:[
+  dec15Offer('Pizza Wrap with Side Salad and a Drink $9.75','PIZZA WRAP WITH SIDE SALAD AND A DRINK $9.75 (11-1:30)','11-1:30'),
+  dec15Offer('Bacon Cheeseburger with Side Salad, Chili or Coleslaw $10.25','BACON CHEESEBURGER WITH SIDE SALAD, CHILI OR COLESLAW $10.25'),
+  dec15Offer('Grilled Ham and Cheese with Cup of Chili or Coleslaw $7.25','GRILLED HAM AND CHEESE WITH CUP OF CHILI OR COLESLAW $7.25')]});
+function december15(t,readings=[dec15Daily()],caption=DEC15_CAPTION) {
+  const f=november10(t,readings,caption);
+  f.state.now=Date.parse('2026-12-15T15:05:00Z');
+  Object.assign(f.state.posts[0],{id:'583672228384067_1804802974520912',created_time:'2026-12-15T15:00:00+0000',updated_time:'2026-12-15T15:00:00+0000'});
+  f.db.exec("UPDATE weekly_specials SET week_start_date='2026-12-14',week_end_date='2026-12-20' WHERE id=9000");
+  f.db.exec("UPDATE special_collections SET section_week_start='2026-12-14',section_service_date='2026-12-15',updated_at='2026-12-13T01:00:24.461Z' WHERE id='mexican-night'");
+  return f;
+}
+
+test('December 15 production: a daily poster whose caption mentions Mexican Night publishes daily offers and creates no Mexican Night incident',async t=>{
+  const f=december15(t);const before=f.menu();await f.run();
+  const row=f.imports()[0];
+  assert.equal(row.target_collection_id,'mexican-night');
+  assert.equal(row.processing_status,'staged');assert.equal(row.validation_result,'ok');assert.equal(row.validation_reason,'poster evidence v2');
+  assert.equal(f.slots(2,'lunch')[0].content,'Pizza Wrap with Side Salad and a Drink $9.75');
+  assert.deepEqual(f.menu(),before); // The Mexican Night menu is untouched.
+  assert.deepEqual(f.mexican(),[]);
+  f.advance(ALERT_GRACE_MS);await f.run();
+  for(let i=0;i<3;i++){f.advance(30*60000);await f.run();}
+  assert.deepEqual(f.mexican(),[]);assert.equal(f.mexicanSent().length,0);
+  assert.equal(f.sent.filter(m=>/mexican/i.test(m.code)).length,0);
+});
+
+// A genuine Mexican Night poster posted after the daily poster, scanned in a later run.
+async function december15SecondPost(t,second) {
+  const f=december15(t,[dec15Daily(),...second]);await f.run();
+  assert.deepEqual(f.mexican(),[]);
+  f.state.posts.push({...f.state.posts[0],id:'583672228384067_1804802974520999',message:'Mexican Night 5-10pm',
+    created_time:'2026-12-15T21:20:00+0000',updated_time:'2026-12-15T21:20:00+0000'});
+  f.state.now=Date.parse('2026-12-15T21:25:00Z');
+  return f;
+}
+
+test('December 15 scenario: a genuine Mexican Night poster after the daily poster is processed and publishes without a false alert',async t=>{
+  const f=await december15SecondPost(t,[complete()]);
+  await f.run();
+  assert.ok(f.menu().some(c=>c.startsWith('2 Soft Shell ... $7.75')),JSON.stringify(f.menu()));
+  assert.equal(f.slots(2,'lunch')[0].content,'Pizza Wrap with Side Salad and a Drink $9.75');
+  assert.deepEqual(f.mexican(),[]);
+  f.advance(ALERT_GRACE_MS);await f.run();assert.equal(f.sent.length,0);
+});
+
+test('December 15 scenario: a genuine Mexican Night extraction failure after the daily poster still alerts once and keeps the daily offers',async t=>{
+  const f=await december15SecondPost(t,[NOV10,NOV10]);
+  await f.run();
+  assert.equal(f.imports().find(r=>r.fb_post_id.endsWith('999')).validation_result,'rejected');
+  assert.equal(f.mexican()[0].state,'attention');
+  assert.equal(f.slots(2,'lunch')[0].content,'Pizza Wrap with Side Salad and a Drink $9.75');
+  f.advance(ALERT_GRACE_MS);await f.run();
+  for(let i=0;i<3;i++){f.advance(30*60000);await f.run();}
+  assert.deepEqual(f.sent.map(m=>m.code),['mexican_night_failed']);assert.equal(f.mexican().length,1);
+});
+
+test('December 15 scenario: a mixed-purpose poster with incomplete Mexican Night evidence keeps its Mexican Night failure',async t=>{
+  const mixed={...dec15Daily(),poster_evidence:'TUESDAY SPECIALS MEXICAN NIGHT 5-10'};
+  const f=december15(t,[mixed,mixed]);await f.run();
+  const row=f.imports()[0];
+  assert.equal(row.validation_result,'rejected');assert.match(row.validation_reason,/Mexican Night evidence requires the mexican-night shape/);
+  assert.equal(f.mexican()[0].state,'attention');
+  f.advance(ALERT_GRACE_MS);await f.run();
+  assert.deepEqual(f.sent.map(m=>m.code),['mexican_night_failed']);
+});
+
+test('December 15 scenario: a staff Mexican Night correction after the daily poster keeps suppression and is not undone',async t=>{
+  const f=december15(t);await f.run();
+  f.db.exec("UPDATE special_collections SET section_source='manual',updated_at='2026-12-15 15:30:00' WHERE id='mexican-night'");
+  const before=f.menu();f.advance(60000);await f.run();
+  assert.deepEqual(f.menu(),before);assert.deepEqual(f.mexican().filter(r=>r.state==='attention'),[]);
+  f.advance(ALERT_GRACE_MS);await f.run();assert.equal(f.sent.length,0);
+});

@@ -304,7 +304,19 @@ function mexicanReading(s) {
     return c?.type==='mexican-night' && !('offers' in c) ? c : null;
   } catch {return null;}
 }
-const mexicanSource=s=>s.target_collection_id==='mexican-night' || s.validation_reason===MEXICAN_NIGHT_SHAPE_ERROR
+// A caption that merely mentions Mexican Night routes the import to the mexican-night
+// collection, but that is a routing hint, not proof a menu was posted. A staged, valid
+// daily-offers reading with no Mexican Night evidence of its own (December 15, 2026)
+// is an ordinary daily poster. Rejected, pending, failed or shape-error posts and any
+// Mexican Night menu reading are unaffected, so genuine failures stay detectable.
+function dailyOnlyReading(s) {
+  if(s.processing_status!=='staged' || s.validation_result!=='ok' || s.validation_reason===MEXICAN_NIGHT_SHAPE_ERROR) return false;
+  try {
+    const c=JSON.parse(unfence(s.candidate_json || s.extracted_json));
+    return Array.isArray(c?.offers) && c.type!=='mexican-night' && !/\bmexican\s+night\b/i.test(`${c.poster_evidence ?? ''} ${c.day_evidence ?? ''}`);
+  } catch {return false;}
+}
+const mexicanSource=s=>(s.target_collection_id==='mexican-night' && !dailyOnlyReading(s)) || s.validation_reason===MEXICAN_NIGHT_SHAPE_ERROR
   || /\bmexican\s+night\b/i.test(String(mexicanReading(s)?.poster_evidence ?? ''));
 // After publication: saved/recurring entries the current poster did not confirm and
 // that therefore still show without a price. (a) a whole item absent from the
