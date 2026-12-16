@@ -199,8 +199,14 @@ test('new safe(): a staff lock on an automation value replaces only when its edi
   await f.run();assert.equal(f.slots()[0].content,wingCanonical);assert.equal(f.slots()[0].manual_locked,0);
   assert.equal(f.slots()[0].origin,'automation');
 });
-test('Monday 4-offer fallback fills blank slots with manual_locked=1,origin=manual (new rule)',async t=>{
-  const f=harness(t,{now:'2030-01-07T15:00:00Z',candidate:poster(1,'Monday Night Specials',[offer('Offer A'),offer('Offer B'),offer('Offer C'),offer('Offer D')])});
+// These tests exercise ownership with explicit service evidence. The same
+// unlabelled four-row poster is covered separately as an ambiguous hold.
+const mondayServices=()=>poster(1,'Monday Specials',[
+  offer('Offer A','Nightly','Nightly'),offer('Offer B','Nightly','Nightly'),
+  offer('Offer C','All Day','All Day'),offer('Offer D','All Day','All Day')
+]);
+test('Monday verified service groups fill blank slots with manual_locked=1,origin=manual (new rule)',async t=>{
+  const f=harness(t,{now:'2030-01-07T15:00:00Z',candidate:mondayServices()});
   f.state.posts[0].created_time='2030-01-07T14:00:00Z';
   // Set all Monday nightly slots to manual_locked=1,origin=manual blank (new week initial state)
   const nightGroup=f.sql("SELECT id FROM special_groups WHERE collection_id='auto-week' AND day_of_week=1 AND service='nightly'")[0];
@@ -212,7 +218,7 @@ test('Monday 4-offer fallback fills blank slots with manual_locked=1,origin=manu
   assert.equal(f.slots(1,'all-day')[0].content,'Offer C');
 });
 test('a staff correction after the post blocks write to that specific group while others fill',async t=>{
-  const f=harness(t,{now:'2030-01-07T15:00:00Z',candidate:poster(1,'Monday Night Specials',[offer('Offer A'),offer('Offer B'),offer('Offer C'),offer('Offer D')])});
+  const f=harness(t,{now:'2030-01-07T15:00:00Z',candidate:mondayServices()});
   f.state.posts[0].created_time='2030-01-07T14:00:00Z';
   const nightGroup=f.sql("SELECT id FROM special_groups WHERE collection_id='auto-week' AND day_of_week=1 AND service='nightly'")[0];
   const allDayGroup=f.sql("SELECT id FROM special_groups WHERE collection_id='auto-week' AND day_of_week=1 AND service='all-day'")[0];
@@ -274,7 +280,7 @@ test('arm 3: a confirmed manual entry is kept only against posts published befor
   await f.run();
   assert.equal(f.slots()[0].content,wingCanonical);
 });
-test('arm 3: Monday 4-offer fallback replaces a recurring default slot',async t=>{
+test('Monday four-offer heading without service evidence retains recurring defaults',async t=>{
   const f=harness(t,{now:'2030-01-07T15:00:00Z',candidate:poster(1,'Monday Night Specials',[offer('Offer A'),offer('Offer B'),offer('Offer C'),offer('Offer D')])});
   f.state.posts[0].created_time='2030-01-07T14:00:00Z';
   const nightGroup=f.sql("SELECT id FROM special_groups WHERE collection_id='auto-week' AND day_of_week=1 AND service='nightly'")[0];
@@ -284,11 +290,10 @@ test('arm 3: Monday 4-offer fallback replaces a recurring default slot',async t=
   f.sql('UPDATE special_slots SET content=?,origin=?,manual_locked=? WHERE group_id=? AND position IN (1,2)','Default special','manual',0,nightGroup.id);
   f.sql('UPDATE special_slots SET content=?,origin=?,manual_locked=? WHERE group_id=? AND position IN (1,2)','Default AD special','manual',0,allDayGroup.id);
   await f.run();
-  // Arm 3 fires: recurring defaults replaced by current-day Facebook evidence
-  assert.equal(f.slots(1,'nightly')[0].content,'Offer a');
-  assert.equal(f.slots(1,'all-day')[0].content,'Offer C');
+  assert.deepEqual(f.slots(1,'nightly').map(r=>r.content),['Default special','Default special','','']);
+  assert.deepEqual(f.slots(1,'all-day').map(r=>r.content),['Default AD special','Default AD special','','']);
 });
-test('arm 3: Friday 4-offer fallback replaces a recurring default slot',async t=>{
+test('Friday four-offer heading without service evidence retains recurring defaults',async t=>{
   const f=harness(t,{now:'2030-01-11T15:00:00Z',candidate:poster(5,'Friday Night Specials',[offer('Fri A'),offer('Fri B'),offer('Fri C'),offer('Fri D')])});
   f.state.posts[0].created_time='2030-01-11T14:00:00Z';
   const nightGroup=f.sql("SELECT id FROM special_groups WHERE collection_id='auto-week' AND day_of_week=5 AND service='nightly'")[0];
@@ -298,9 +303,8 @@ test('arm 3: Friday 4-offer fallback replaces a recurring default slot',async t=
   f.sql('UPDATE special_slots SET content=?,origin=?,manual_locked=? WHERE group_id=? AND position IN (1,2)','Friday default nightly','manual',0,nightGroup.id);
   f.sql('UPDATE special_slots SET content=?,origin=?,manual_locked=? WHERE group_id=? AND position IN (1,2)','Friday default all-day','manual',0,allDayGroup.id);
   await f.run();
-  // Arm 3 fires: recurring defaults replaced by current-day Facebook evidence
-  assert.equal(f.slots(5,'nightly')[0].content,'Fri a');
-  assert.equal(f.slots(5,'all-day')[0].content,'Fri C');
+  assert.deepEqual(f.slots(5,'nightly').map(r=>r.content),['Friday default nightly','Friday default nightly','','']);
+  assert.deepEqual(f.slots(5,'all-day').map(r=>r.content),['Friday default all-day','Friday default all-day','','']);
 });
 test('an extra populated nightly slot holds an ambiguous replacement',async t=>{
   const f=harness(t,{now:'2030-01-09T15:00:00Z'});
@@ -318,7 +322,7 @@ test('an extra populated nightly slot holds an ambiguous replacement',async t=>{
 });
 // ── Per-slot protection tests ─────────────────────────────────────────────
 test('per-slot: Monday nightly pos-1 protected, pos-2 blank → pos-2 filled, pos-1 unchanged',async t=>{
-  const f=harness(t,{now:'2030-01-07T15:00:00Z',candidate:poster(1,'Monday Night Specials',[offer('Offer A'),offer('Offer B'),offer('Offer C'),offer('Offer D')])});
+  const f=harness(t,{now:'2030-01-07T15:00:00Z',candidate:mondayServices()});
   f.state.posts[0].created_time='2030-01-07T14:00:00Z';
   const nightGroup=f.sql("SELECT id FROM special_groups WHERE collection_id='auto-week' AND day_of_week=1 AND service='nightly'")[0];
   const allDayGroup=f.sql("SELECT id FROM special_groups WHERE collection_id='auto-week' AND day_of_week=1 AND service='all-day'")[0];
@@ -332,7 +336,7 @@ test('per-slot: Monday nightly pos-1 protected, pos-2 blank → pos-2 filled, po
   assert.equal(f.slots(1,'all-day')[0].content,'Offer C');
 });
 test('per-slot: Monday nightly pos-1 blank, pos-2 protected → pos-1 filled, pos-2 unchanged',async t=>{
-  const f=harness(t,{now:'2030-01-07T15:00:00Z',candidate:poster(1,'Monday Night Specials',[offer('Offer A'),offer('Offer B'),offer('Offer C'),offer('Offer D')])});
+  const f=harness(t,{now:'2030-01-07T15:00:00Z',candidate:mondayServices()});
   f.state.posts[0].created_time='2030-01-07T14:00:00Z';
   const nightGroup=f.sql("SELECT id FROM special_groups WHERE collection_id='auto-week' AND day_of_week=1 AND service='nightly'")[0];
   const allDayGroup=f.sql("SELECT id FROM special_groups WHERE collection_id='auto-week' AND day_of_week=1 AND service='all-day'")[0];
@@ -346,7 +350,7 @@ test('per-slot: Monday nightly pos-1 blank, pos-2 protected → pos-1 filled, po
   assert.equal(f.slots(1,'all-day')[0].content,'Offer C');
 });
 test('per-slot: both Monday nightly slots protected → nightly unchanged, all-day still fills',async t=>{
-  const f=harness(t,{now:'2030-01-07T15:00:00Z',candidate:poster(1,'Monday Night Specials',[offer('Offer A'),offer('Offer B'),offer('Offer C'),offer('Offer D')])});
+  const f=harness(t,{now:'2030-01-07T15:00:00Z',candidate:mondayServices()});
   f.state.posts[0].created_time='2030-01-07T14:00:00Z';
   const nightGroup=f.sql("SELECT id FROM special_groups WHERE collection_id='auto-week' AND day_of_week=1 AND service='nightly'")[0];
   const allDayGroup=f.sql("SELECT id FROM special_groups WHERE collection_id='auto-week' AND day_of_week=1 AND service='all-day'")[0];

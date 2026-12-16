@@ -62,3 +62,23 @@ test('correcting one Monday Nightly special locks only that slot until a newer i
     [['2 Burgers and 1 Order of Fries $14','automation',0],['Half Rack Ribs w/ Mac N Cheese & Coleslaw — $18.75','automation',0]]);
   assert.equal(f.slots(2,'all-day')[0].manual_locked,0);
 });
+
+test('Friday retains previously published overflow, ownership and separate prices on an unrelated staff correction',async t=>{
+  const f=harness(t);
+  f.sql("UPDATE weekly_specials SET week_start_date=?,week_end_date=? WHERE id=9000",dates.start,dates.end);
+  const group=f.slots(5,'nightly')[0].group_id;
+  f.sql("UPDATE special_slots SET content='Automation',origin='automation',last_auto_value='Automation',manual_locked=0 WHERE group_id=? AND position=3",group);
+  f.sql("UPDATE special_slots SET content='Staff special',price='$12',manual_locked=1,origin='manual',manual_edited_at='2026-10-30T17:00:00Z' WHERE group_id=? AND position=4",group);
+  const before=f.slots(5,'nightly').slice(2);
+  const {collection}=await s.readWeek(f.env,9000),i=collection.groups.findIndex(g=>g.id===group);
+  const form=formFor(collection);
+  form.set('g'+i+'_1_content','New fish $14');
+  for (const [field,value] of [['3_content',''],['4_price','$11'],['3_link','mexican-night']]){
+    form.set('g'+i+'_'+field,value);
+    assert.throws(()=>s.collectionFromForm(form,collection),/Nightly positions/);
+    form.delete('g'+i+'_'+field);
+  }
+  await s.saveCollection(f.env,s.collectionFromForm(form,collection),dates);
+  assert.equal(f.slots(5,'nightly')[0].content,'New Fish $14');
+  assert.deepEqual(f.slots(5,'nightly').slice(2),before);
+});

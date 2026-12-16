@@ -99,18 +99,19 @@ test('conflicting price or lost alternatives hold the affected meal',()=>{
     assert.ok(!r.targets.flatMap(t=>t.items).some(x=>x.content.includes('$10.75')));
   }
 });
-// October 25 approval: Friday Night Specials publish up to four Nightly
-// specials. Without today's All Day evidence the evening poster still holds.
-test('Friday evening alone stays held; with the daytime poster three Nightly specials publish and All Day keeps $10.25',()=>{
+// Supersedes the October 25 three-offer expectation. The different
+// evening price must stay unresolved and cannot displace the daytime value.
+test('Friday night alone holds, paired evidence identifies two independent Nightly offers',()=>{
   assert.equal(route([candidate(2)]).targets.length,0);
   for(const order of [[1,2],[2,1]]) {
     const r=route(order.map(candidate));
-    assert.deepEqual(r.unresolvedTargets,[]);
+    assert.ok(r.unresolvedTargets.some(u=>u.service==='unknown' && u.position===3));
     const by=service=>r.targets.find(t=>(t.role??t.service)===service).items.map(i=>i.content);
     assert.deepEqual(by('nightly'),['1 or 2 Piece Fish + 3 Jumbo Shrimp + Fries & Coleslaw or Side Salad $12.99/$13.99',
-      'Chicken Stir Fry $12.99\nSteak Stir Fry $13.99','Cheeseburger or Fish Sandwich w/Side Salad, Soup or Coleslaw $10.75']);
-    assert.match(by('all-day')[0],/\$10\.25$/);assert.match(by('all-day')[1],/^Chicken Salad.*\$7\.25$/);
-    assert.ok(!by('all-day').some(c=>c.includes('$10.75')));
+      'Chicken Stir Fry $12.99\nSteak Stir Fry $13.99']);
+    assert.match(by('all-day')[0],/\$10\.25$/);
+    assert.match(by('all-day')[1],/^Chicken Salad.*\$7\.25$/);
+    assert.ok(!r.targets.flatMap(t=>t.items).some(i=>i.content.includes('$10.75')));
     assert.ok(!by('nightly').some(c=>/Chicken Salad/.test(c)),'identical All Day repeat is not duplicated at night');
   }
 });
@@ -159,8 +160,8 @@ test('evening arrival keeps published daytime values and publishes the Friday Ni
   await f.run();
   assert.deepEqual([...f.slots(5,'lunch'),...f.slots(5,'all-day')],before);
   assert.deepEqual(f.slots(5,'nightly').map(s=>s.content),['1 or 2 Piece Fish + 3 Jumbo Shrimp + Fries & Coleslaw or Side Salad $12.99/$13.99',
-    'Chicken Stir Fry $12.99\nSteak Stir Fry $13.99','Cheeseburger or Fish Sandwich w/Side Salad, Soup or Coleslaw $10.75','']);
-  assert.ok(!f.sql("SELECT detail FROM special_import_events WHERE event_type='review'").some(e=>e.detail.includes('GUARDED_AUTO_CONFLICT')));
+    'Chicken Stir Fry $12.99\nSteak Stir Fry $13.99','','']);
+  assert.ok(f.sql("SELECT detail FROM special_import_events WHERE event_type='review'").some(e=>e.detail.includes('GUARDED_AUTO_CONFLICT')));
 });
 for(const time of ['invalid','2026-10-15T14:00:00Z','2026-10-16T23:00:00Z']) test(`stored timestamp ${time} cannot authorize fallback`,async t=>{
   const f=setup(t);f.env.SPECIALS_IMPORT_MODE='DRY_RUN';await f.run();

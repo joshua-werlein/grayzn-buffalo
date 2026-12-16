@@ -41,8 +41,7 @@ const offerKey = (text: string) => text.replace(/\s+/g,' ').trim().toLowerCase()
 export function specialInputCount(group: Pick<SpecialGroup,'service'|'day_of_week'>): number {
   if (group.service === 'lunch') return 1;
   if (group.service === 'all-day') return 2;
-  // Friday Nightly shows up to four specials; Monday two; other weeknights one.
-  if (group.service === 'nightly') return [0,6].includes(group.day_of_week) ? 0 : group.day_of_week === 5 ? 4 : group.day_of_week === 1 ? 2 : 1;
+  if (group.service === 'nightly') return [0,6].includes(group.day_of_week) ? 0 : [1,5].includes(group.day_of_week) ? 2 : 1;
   return group.day_of_week === -1 ? 4 : 1;
 }
 export const visibleGroups = (groups: SpecialGroup[], day?: number) => groups
@@ -222,6 +221,8 @@ function applyCandidateGroupsToCollection(collection: SpecialCollection, candida
     }));
     if (existingIdx >= 0) {
       const existing = groups[existingIdx];
+      if (existing.service === 'nightly' && existing.slots.some(slot => slot.position > specialInputCount(existing) && slot.content?.trim()))
+        throw new Error('Saved Nightly offers outside the current layout prevent replacement.');
       // Preserve last_auto_value baseline for slots that already exist.
       groups[existingIdx] = {
         ...existing,
@@ -433,6 +434,16 @@ export function collectionFromForm(form: FormData, baseline: SpecialCollection):
       service_time: soup ? '' : value(p+'time'), sort: old?.sort ?? index, enabled: soup ? (baseline.kind==='week' && (form.has(p+'hide') || clearedSoup) ? 0 : 1) : form.has(p+'enabled') ? 1 : 0,
       slots: [1,2,3,4].map(position => {
         const prior = old?.slots.find(s => s.position === position);
+        // Earlier Friday forms submitted four positions. Never trust an old or
+        // modified form to clear, reprice, relink or take ownership of an extra.
+        if ((old?.service ?? value(p+'service')) === 'nightly' && position > specialInputCount(old ?? {day_of_week:Number(value(p+'day')),service:'nightly'})) {
+          const key = p+position+'_';
+          if ((form.has(key+'content') && value(key+'content') !== (prior ? displayedSpecial(prior).replace(/\r\n?/g,'\n') : ''))
+            || (form.has(key+'link') && value(key+'link') !== (prior?.section_link ?? ''))
+            || (form.has(key+'price') && value(key+'price') !== (prior?.price ?? '')))
+            throw new Error('Nightly positions have changed. Reopen the latest specials before editing.');
+          if (prior) return {...prior};
+        }
         const splitFields = ITEM_SECTIONS.includes(baseline.id) && form.has(p+position+'_title');
         // Facebook is the canonical source (docs/facebook-specials-source-of-truth.md):
         // a weekly edit is an immediate correction that a newer verified post replaces.

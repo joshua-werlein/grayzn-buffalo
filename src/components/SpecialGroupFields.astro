@@ -8,12 +8,13 @@ interface Props { group: SpecialGroup; index: number; defaults?: boolean; formPr
 const { group, index, defaults = false, formPrefix } = Astro.props;
 const p = `g${index}_`;
 const capacity = specialInputCount(group);
+const savedNightly = group.service === 'nightly' && group.slots.some(slot => slot.position > capacity && slot.content?.trim());
 const section = group.day_of_week === -1;
 const soup=isSoupGroup(group);
 const wingForm=['wing','wing-defaults'].includes(formPrefix);
 const wingSauces=wingForm && isWingSauceGroup(group);
 ---
-<fieldset class="group-fields" data-group-index={index} data-group-day={group.day_of_week} data-service={group.service} hidden={capacity === 0}>
+<fieldset class="group-fields" data-group-index={index} data-group-day={group.day_of_week} data-service={group.service} hidden={capacity === 0 && !savedNightly}>
   <legend>{soup ? defaults ? 'Soup — optional' : 'Soup today — optional' : group.label || 'New group'}{!section && group.service_time && <span> · {group.service_time}</span>}</legend>
   <input type="hidden" name={p+'id'} value={group.id}/><input type="hidden" name={p+'day'} value={group.day_of_week}/><input type="hidden" name={p+'service'} value={group.service}/>
   {section ? <>
@@ -35,6 +36,9 @@ const wingSauces=wingForm && isWingSauceGroup(group);
     <output class="count" data-count>0 / 150</output>
     {formPrefix==='weekly' && !soup && slot.position === 1 && <small>Saved changes show right away. A newer Facebook post replaces them.</small>}
     </>}
+  </div> : group.service === 'nightly' ? slot.content?.trim() && <div class="saved-offer">
+    <strong>Previously saved Nightly offer (read only)</strong>
+    <p>{displayedSpecial(slot)}</p>
   </div> : <>
     {/* Retain existing extra content without exposing extra editing slots. */}
     <input type="hidden" name={p+slot.position+'_content'} value={displayedSpecial(slot)}/>
@@ -42,5 +46,6 @@ const wingSauces=wingForm && isWingSauceGroup(group);
   {group.slots.map(slot => <input type="hidden" name={p+slot.position+'_link'} value={slot.section_link}/>)}
 </fieldset>
 <style>
+  .saved-offer p{white-space:pre-line;overflow-wrap:anywhere;margin:4px 0}
   .group-fields{min-width:0;display:grid;gap:10px;padding:12px;border:1px solid #c8bba6;border-radius:8px;background:white;margin:0}.group-fields[hidden]{display:none}.group-fields legend{font-weight:700;padding:0 5px}.group-fields legend span{font-size:.8em;font-weight:400}.group-fields label{display:grid;gap:4px;font-weight:600}.group-fields label span{font-weight:400;font-size:.85em}.group-fields input:not([type=checkbox]),.group-fields textarea{box-sizing:border-box;width:100%;min-width:0;max-width:100%;padding:10px;border:2px solid #b8aa98;border-radius:6px;background:var(--cream);font:inherit;font-size:16px}.group-fields textarea{resize:vertical}.group-fields .check{display:flex;gap:8px;align-items:center;font-size:.88rem}.check input{width:20px;height:20px;flex-shrink:0}.slot-fields{display:grid;gap:6px}.count{justify-self:end;font-size:.8rem}
 </style>

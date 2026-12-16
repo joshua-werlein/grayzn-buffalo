@@ -70,17 +70,13 @@ test('Oct 12 Monday (real readings): Lunch $9.75 and Cheddar BLT publish; the me
 });
 
 // ── Night posters ──
-test('Oct 5 Monday night (real reading): two Nightly meals and the two All Day meals, in printed order',async t=>{
-  const f=setup(t,'2026-10-05',readings('oct05-mon-night'));await f.run();
-  assert.deepEqual(content(f,1,'nightly').slice(0,2),['2 Burgers and 1 Order of Fries - $14','Half Rack Ribs with Mac N Cheese & Coleslaw - $18.75']);
-  assert.deepEqual(content(f,1,'all-day').slice(0,2),['BLT On Texas Toast w/ Side Salad or Coleslaw - $10.25','Chicken Salad Sandwich w/ Cup of Coleslaw - $7.25']);
-  assert.equal(f.state.aiCalls,1); // a missing label is not repaired: the earlier reread copied the heading onto All Day meals
-});
-test('Oct 5 Monday night (real REPAIR reading, heading copied onto every offer): same correct publication',async t=>{
-  const [,repair]=readings('oct05-mon-night');
-  const f=setup(t,'2026-10-05',[repair]);await f.run();
-  assert.deepEqual(content(f,1,'nightly').slice(0,2),['2 Burgers and 1 Order of Fries - $14','Half Rack Ribs with Mac N Cheese & Coleslaw - $18.75']);
-  assert.deepEqual(content(f,1,'all-day').slice(0,2),['BLT On Texas Toast w/ Side Salad or Coleslaw - $10.25','Chicken Salad Sandwich w/ Cup of Coleslaw - $7.25']);
+// Keep both real readings. A copied night heading is not independent
+// confirmation that the last two rows on this particular poster are All Day.
+for(const [i,reading] of readings('oct05-mon-night').entries()) test('Oct 5 Monday night, isolated reading '+i+' holds without service evidence',async t=>{
+  const f=setup(t,'2026-10-05',[reading]);await f.run();
+  assert.deepEqual(content(f,1,'nightly'),['','','','']);
+  assert.deepEqual(content(f,1,'all-day'),['','','','']);
+  assert.equal(f.state.aiCalls,1);
 });
 test('Oct 7 Wednesday (real reading): Wing Night, both All Day meals and the Soup list',async t=>{
   const f=setup(t,'2026-10-07',readings('oct07-wed-night'));await f.run();

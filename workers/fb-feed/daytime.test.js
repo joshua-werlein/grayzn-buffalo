@@ -134,18 +134,11 @@ const allDayDish2 = 'Chicken Salad Sandwich w/ Coleslaw $7.25';
 const fourOffers = [offer(nightlyDish1), offer(nightlyDish2), offer(allDayDish1), offer(allDayDish2)];
 
 for (const [weekday, label] of [[1,'Monday'],[5,'Friday']]) {
-  test(`${label} Night 4-offer fallback: offers[0,1] → nightly, offers[2,3] → all-day`, () => {
-    const p = poster(weekday, `${label} Night Specials 5-10 PM`, fourOffers);
-    const result = reconcilePosters([p], weekday);
-    assert.equal(result.length, 2);
-    const nightly = result.find(g => g.service === 'nightly');
-    const allDay = result.find(g => g.service === 'all-day');
-    assert.ok(nightly, 'nightly group present');
-    assert.ok(allDay, 'all-day group present');
-    assert.equal(nightly.day_of_week, weekday);
-    assert.equal(allDay.day_of_week, weekday);
-    assert.deepEqual(nightly.items, [{content: nightlyDish1}, {content: nightlyDish2}]);
-    assert.deepEqual(allDay.items, [{content: allDayDish1}, {content: allDayDish2}]);
+  test(label+' four-item night heading alone cannot assign two All Day meals', () => {
+    const p=poster(weekday,label+' Night Specials 5-10 PM',fourOffers);
+    assert.deepEqual(reconcilePosters([p],weekday),[]);
+    const confirmed=reconcilePosters([p],weekday,[{content:allDayDish1},{content:allDayDish2}]);
+    assert.deepEqual(confirmed.find(g=>g.service==='nightly').items,[{content:nightlyDish1},{content:nightlyDish2}]);
   });
 
   test(`${label}: normal path preferred when existing all-day pair is present`, () => {

@@ -9,9 +9,9 @@ test('zero through four slots render in order, with no empty group or whitespace
     s.validateCollection(collection([g]));assert.equal(s.visibleSlots(g).length,count);assert.equal(s.visibleGroups([g]).length,count ? 1:0);
   }
 });
-test('Monday and Friday both support four Nightly items alongside independent Lunch',()=>{
+test('legacy Monday and Friday keep all four stored offers visible beside Lunch',()=>{
   for(const day of [1,5]) {
-    const night=s.blankGroup(day),lunch=s.blankGroup(day);night.label='Nightly';lunch.label='Lunch';lunch.slots[0].content='Lunch';
+    const night=s.blankGroup(day),lunch=s.blankGroup(day);night.label='Nightly';night.service='nightly';lunch.label='Lunch';lunch.service='lunch';lunch.slots[0].content='Lunch';
     night.slots.forEach((slot,i)=>slot.content=`Dinner ${i+1}`);s.validateCollection(collection([night,lunch]));
     assert.equal(s.visibleGroups([night,lunch],day).length,2);assert.equal(s.visibleSlots(night).length,4);
   }
@@ -49,4 +49,18 @@ test('Mexican Night saves allow 300 characters while weekly specials keep 150',(
   }
   const g=s.blankGroup(2);g.label='Nightly';g.slots[0].content='a'.repeat(151);
   assert.throws(()=>s.validateCollection(collection([g])),/150/);
+});
+
+test('standard service capacity is independent of the four-column storage model',()=>{
+  for(const day of [0,1,2,3,4,5,6]){
+    const count=service=>s.specialInputCount({day_of_week:day,service});
+    assert.equal(count('nightly'),[0,2,1,1,1,2,0][day]);
+    if(day>=1 && day<=5){assert.equal(count('lunch'),1);assert.equal(count('all-day'),2);}
+  }
+  const group=(service,items)=>({day_of_week:5,service,label:service,items:items.map(content=>({content}))});
+  const day=group('all-day',['Sandwich $10','Wrap $9']);
+  const night=group('nightly',['Fish $12','Beef $15','Sandwich $10','Wrap $9']);
+  assert.deepEqual(s.normalizeCandidateGroups([night,day])[0].items,night.items.slice(0,2));
+  night.items[2].content='Sandwich $11';
+  assert.throws(()=>s.normalizeCandidateGroups([day,night]),/Too many/);
 });

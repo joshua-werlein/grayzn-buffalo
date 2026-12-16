@@ -11,7 +11,7 @@ import {isFullDayClosure} from '../../src/lib/special-closure.js';
 import {reconcilePosterEvidence,validateWeeklyLunch,applySharedWeeklyLunchPrice,validateMexicanNight,canonicalizeSlotContent,singleDayLunchEvidence,singleDayLunchEvidenceV2,MEXICAN_NIGHT_SHAPE_ERROR} from './reconcile.js';
 import {parserVersionFor} from './classify.js';
 import {soupGroupId,blankSoupGroup} from '../../src/lib/daily-soup.js';
-import {IMAGE_VERIFICATION_CONFLICT,normalizeWeeklyRange,printedWeeklyRanges,weeklyEntryEvidence,factKey,sameOffer,analyzeDailyEvidence,hasPrintedPrice,noActionableSpecials} from './evidence.js';
+import {capacityOf,IMAGE_VERIFICATION_CONFLICT,normalizeWeeklyRange,printedWeeklyRanges,weeklyEntryEvidence,factKey,sameOffer,analyzeDailyEvidence,hasPrintedPrice,noActionableSpecials} from './evidence.js';
 import {approvalEvents,staffConfirmedCandidate} from './staff-review.js';
 import {eventSourceIndexes} from './event-store.js';
 import {verifiedPostTimes} from './graph.js';
@@ -223,9 +223,12 @@ export async function reconcileToday(env,{sourceIds,today,weekday,inspectOnly=fa
       continue;
     }
     const proposed=target.items.map((item,i)=>({group_id:dest.id,position:item.position??i+1,content:item.content,old:slots.find(s=>s.group_id===dest.id && s.position===(item.position??i+1))}));
-    // Never leave a third/fourth existing value alongside a complete new group.
-    // Same service capacities as the planner and staff editor (Friday Nightly: four).
-    const capacity=target.service==='lunch'?1:target.service==='all-day'?2:target.service==='nightly'?(weekday===5?4:weekday===1?2:1):1;
+    const capacity=capacityOf(soup?'soup':target.service,weekday);
+    if (proposed.length>capacity || proposed.some(r=>!Number.isInteger(r.position) || r.position<1 || r.position>capacity)) {
+      proposed.forEach(r=>block(r,r.position,'Destination capacity exceeded',dest.id));
+      continue;
+    }
+    // Preserve older populated positions outside the current service layout.
     if (slots.some(s=>s.group_id===dest.id && s.position>(target.partial?capacity:proposed.length) && s.content)) {
       proposed.forEach(r=>block(r,r.position,'Additional existing slots prevent replacement',dest.id));
       continue;

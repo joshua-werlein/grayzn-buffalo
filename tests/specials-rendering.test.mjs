@@ -201,7 +201,7 @@ test('October 22 Pizza Night renders one combined special with both sizes and pr
   }
 });
 
-test('October 23 Friday Night renders three Nightly specials beside the $10.25 All Day price on both public pages',async t=>{
+test('October 23 renders two independent Nightly offers and preserves previously published daytime prices on both pages',async t=>{
   const {reconcilePosterEvidence}=await import('../workers/fb-feed/reconcile.js');
   const {analyzeDailyEvidence}=await import('../workers/fb-feed/evidence.js');
   const posters=JSON.parse(readFileSync('tests/fixtures/oct23-friday-night.json','utf8'));
@@ -210,6 +210,7 @@ test('October 23 Friday Night renders three Nightly specials beside the $10.25 A
   const f=fixture(t),today=dates.chicagoCalendarDate(),start=dates.mondayForIsoDate(today);
   f.sql("UPDATE special_slots SET content='',price='',section_link=''");
   const collection=s.newWeekFromDefaults(await s.readCollection(f.env,'defaults'));
+  assert.equal(plan.targets.find(t=>t.service==='nightly').items.length,2);
   collection.groups=plan.targets.map((target,i)=>{
     const g=s.blankGroup(dates.calendarDayOfWeek(today),i);g.service='custom';g.label=target.role??target.service;
     target.items.forEach(item=>g.slots[item.position-1].content=item.content);return g;
@@ -218,7 +219,8 @@ test('October 23 Friday Night renders three Nightly specials beside the $10.25 A
   for(const [component,path] of [[publicPage,'/specials'],[homePage,'/']]) {
     const html=await container.renderToString(component,{request:new Request('http://localhost'+path),locals:{runtime:{env:f.env}}});
     assert.match(html,/Chicken Stir Fry \$12\.99\nSteak Stir Fry \$13\.99</,path);
-    for(const text of ['3 Jumbo Shrimp','$12.99/$13.99','$10.75','$10.25','$7.25','$9.75','Chicken Noodle']) assert.ok(html.includes(text),`${path} ${text}`);
+    for(const text of ['3 Jumbo Shrimp','$12.99/$13.99','$10.25','$7.25','$9.75','Chicken Noodle']) assert.ok(html.includes(text),`${path} ${text}`);
+    assert.ok(!html.includes('$10.75'));
     assert.doesNotMatch(html,/pulled pork sandwich/i,`${path} special event stays out of daily specials`);
   }
 });
@@ -439,11 +441,35 @@ test('compiled simple editor has service-specific inputs, inline prices and no d
   for(const [,attrs,body] of fields) {
     const day=Number(attrs.match(/data-group-day="([^"]*)"/)[1]);
     const service=attrs.match(/data-service="([^"]*)"/)[1];
-    const expected=service==='custom'?1:service==='lunch'?1:service==='all-day'?2:[0,6].includes(day)?0:day===5?4:day===1?2:1;
+    const expected=service==='custom'?1:service==='lunch'?1:service==='all-day'?2:[0,6].includes(day)?0:[1,5].includes(day)?2:1;
     assert.equal((body.match(/<textarea /g)||[]).length,expected,`${day} ${service}`);
   }
   assert.match(form,/>Pizza Bread \$9.75<\/textarea>/);
   assert.doesNotMatch(html,/<input[^>]*(?:name="[^"]*_price"|class="import-item-price")/);
   assert.doesNotMatch(form,/Slot [1-4]|data-move|Add service\/group|>Group label/);
   assert.match(form,/Save Week/);
+});
+
+test('Admin keeps two Friday editors and surfaces legacy values read-only; both public pages preserve all saved offers',async t=>{
+  const now=new Date('2026-10-30T17:00:00Z');
+  t.mock.timers.enable({apis:['Date'],now:now.getTime()});
+  const f=fixture(t);Object.assign(f.env,adminSessionEnv());
+  f.sql("UPDATE special_slots SET content='',price='',section_link=''");
+  const week=s.newWeekFromDefaults(await s.readCollection(f.env,'defaults'));
+  const row=await s.saveCollection(f.env,week,{start:'2026-10-26',end:'2026-11-01'});
+  const saved=await s.readWeek(f.env,row.id);
+  const group=saved.collection.groups.find(g=>g.day_of_week===5&&g.service==='nightly');
+  f.sql("UPDATE special_slots SET content='SavedOffer'||position WHERE group_id=?",group.id);
+  const admin=await container.renderToString(adminPage,{request:new Request('http://localhost/admin/specials?week='+row.id,{headers:{cookie:'gb_session='+'a'.repeat(32)}}),locals:{runtime:{env:f.env,now}}});
+  for(const day of [0,1,2,3,4,5,6]){
+    const fields=[...admin.matchAll(new RegExp('<fieldset[^>]*data-group-day="'+day+'"[^>]*data-service="nightly"[^>]*>[\\s\\S]*?</fieldset>','g'))];
+    assert.ok(fields.length,'Nightly layout day '+day);
+    for(const [field] of fields) assert.equal((field.match(/<textarea/g)??[]).length,[0,2,1,1,1,2,0][day]);
+  }
+  assert.equal((admin.match(/Previously saved Nightly offer/g)??[]).length,2);
+  for(const i of [3,4]) assert.ok(admin.includes('SavedOffer'+i));
+  for(const [component,path] of [[publicPage,'/specials'],[homePage,'/']]) {
+    const html=await container.renderToString(component,{request:new Request('http://localhost'+path),locals:{runtime:{env:f.env,now}}});
+    for(const i of [1,2,3,4]) assert.ok(html.includes('SavedOffer'+i),path+' position '+i);
+  }
 });
